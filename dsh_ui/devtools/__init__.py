@@ -319,4 +319,70 @@ def selftest_checks() -> list:
     check("下载中断会告知原因", any("未完成" in n for n in notes3),
           notes3[-1] if notes3 else "")
 
+    # --- 2026-11-29 PDF/Word 预览：内嵌 Chromium 140 缺 Map 的 upsert 方法 ---
+    # DSH 的 pdfjs-dist 6 用 `Map.prototype.getOrInsertComputed` 缓存方法
+    # Promise；缺了它，预览只剩"无法显示 PDF：... is not a function"。
+    # 这里钉两件事：垫片自己的注入配置，以及主窗口真的把它挂上了 profile。
+    from dsh_ui.web import compat as _compat
+    from PySide6.QtWebEngineCore import QWebEngineScript as _Script
+
+    class _ShimScripts:
+        def __init__(self):
+            self.items = []
+
+        def find(self, name):
+            for item in self.items:
+                if item.name() == name:
+                    return item
+            return None
+
+        def insert(self, script):
+            self.items.append(script)
+
+    class _ShimProfile:
+        def __init__(self):
+            self._scripts = _ShimScripts()
+
+        def scripts(self):
+            return self._scripts
+
+    shim_profile = _ShimProfile()
+    shim_first = _compat.install(shim_profile)
+    shim_second = _compat.install(shim_profile)
+    shim_scripts = shim_profile._scripts.items
+    check('兼容垫片幂等（同 profile 只装一次）',
+          shim_first and not shim_second and len(shim_scripts) == 1)
+    if shim_scripts:
+        script = shim_scripts[0]
+        check('垫片在文档创建时、主世界、含子框架注入',
+              script.injectionPoint() == _Script.InjectionPoint.DocumentCreation
+              and script.worldId() == _Script.ScriptWorldId.MainWorld
+              and script.runsOnSubFrames())
+        check('垫片补齐 Map/WeakMap 的 upsert 方法',
+              'getOrInsertComputed' in script.sourceCode()
+              and 'getOrInsert' in script.sourceCode())
+    # 垫片写得再好，没挂到 profile 上也是零：直接看 `_ensure_webview` 的语法树。
+    view_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        'shell', 'view.py')
+    wired = False
+    try:
+        with open(view_path, encoding='utf-8') as fh:
+            view_tree = _ast.parse(fh.read())
+        for node in _ast.walk(view_tree):
+            if not (isinstance(node, _ast.FunctionDef)
+                    and node.name == '_ensure_webview'):
+                continue
+            for call in _ast.walk(node):
+                if (isinstance(call, _ast.Call)
+                        and isinstance(call.func, _ast.Attribute)
+                        and call.func.attr == 'install'
+                        and isinstance(call.func.value, _ast.Name)
+                        and call.func.value.id == 'dsh_web_compat'):
+                    wired = True
+    except OSError as exc:
+        check('主窗口 profile 真的安装了垫片', False, str(exc))
+    else:
+        check('主窗口 profile 真的安装了垫片', wired)
+
     return failures

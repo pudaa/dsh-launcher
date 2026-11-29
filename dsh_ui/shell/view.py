@@ -32,6 +32,7 @@ from dsh_ui import console as dsh_console
 from dsh_ui import devtools as dsh_devtools
 from dsh_ui import panel as dsh_panel
 from dsh_ui import theme as dsh_theme
+from dsh_ui.web import compat as dsh_web_compat
 from dsh_ui.dialogs import (DataTaskDialog, HostUpdateDialog, OnboardingDialog,
                             ReinstallDialog, UpdateDialog)
 from dsh_ui.prelude import *        # noqa: F401,F403
@@ -80,6 +81,14 @@ class ViewMixin:
         self.profile = QWebEngineProfile("dsh-profile", self)
         self.profile.setPersistentStoragePath(profile_root)
         self.profile.setCachePath(cache_dir)
+        # 引擎兼容垫片（2026-11-29）：DSH 0.2.2-rc.5 的 PDF/Word 预览用
+        # pdfjs-dist 6，靠 `Map.prototype.getOrInsertComputed` 缓存方法 Promise；
+        # 内嵌 Chromium 140 没有这个方法，于是浏览器里正常、鲸坞里报
+        # "无法显示 PDF：this[#methodPromises].getOrInsertComputed is not a function"。
+        # 垫片挂在 profile 上（含子框架与 Worker），DSH 升级后依然有效；
+        # 为什么补在壳里而不是升级 Qt，见 dsh_ui/web/compat.py 的模块说明。
+        if dsh_web_compat.install(self.profile):
+            host_log("引擎兼容垫片：已注入 WebEngine（Qt %s）" % qVersion())
         # 下载必须自己接（2026-10-21 老大报"点下载 session 没反应"）：
         # QtWebEngine 对没人处理的 downloadRequested **静默取消**，而前端
         # `a.download` 的 click 早就同步返回了 —— 不报错、不落盘、什么都不发生。
