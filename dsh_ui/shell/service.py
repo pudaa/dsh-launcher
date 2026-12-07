@@ -299,6 +299,27 @@ class ServiceMixin:
         if n:
             contract.save_state(None)
         return n
+    def _restart_service(self) -> None:
+        """托盘：只重启后台 node，不动壳与 WebEngine。
+
+        插件更新后必须重启 DSH 才生效，而重启整个鲸坞会把已加载的界面、
+        滚动位置、正在看的预览全丢掉。这里只换进程：`ServiceSwapWorker`
+        停掉旧 node、按当前配置重新拉起、再把视图载回**带新令牌**的地址
+        （令牌每次启动都会变，所以必须重载页面）。
+
+        远程会话里禁用：那时动的是本机这份 DSH，与窗口里显示的机器无关。
+        """
+        if self._remote is not None or (self.handle is not None
+                                        and getattr(self.handle, "remote", "")):
+            self._info("远程会话里不能重启本机服务。\n\n"
+                       "请在远端机器上操作，或断开远程后再试。")
+            return
+        if self.handle is None:
+            self._info("后台服务还没就绪，稍等一下再试。")
+            return
+        host_log("托盘：手动重启后台服务")
+        self._swap_service("托盘手动重启后台服务")
+
     def _swap_service(self, note: str = "") -> None:
         """按当前配置重启后台服务（来源 / 数据目录变了之后）。"""
         if getattr(self, "_swapping", False):

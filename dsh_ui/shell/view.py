@@ -78,28 +78,33 @@ class ViewMixin:
         # 设置前后都是空串，它始终走 applicationName 推导出来的默认目录。
         # 所以隔离放在 `dsh_gui_qt.main()`：源码运行时 app 名带 Qt 版本后缀。
         # 这里只管自定义 profile 的路径。
-        self.profile = QWebEngineProfile("dsh-profile", self)
-        self.profile.setPersistentStoragePath(profile_root)
-        self.profile.setCachePath(cache_dir)
-        # 引擎兼容垫片（2026-11-29）：DSH 0.2.2-rc.5 的 PDF/Word 预览用
-        # pdfjs-dist 6，靠 `Map.prototype.getOrInsertComputed` 缓存方法 Promise；
-        # 内嵌 Chromium 140 没有这个方法，于是浏览器里正常、鲸坞里报
-        # "无法显示 PDF：this[#methodPromises].getOrInsertComputed is not a function"。
-        # 垫片挂在 profile 上（含子框架与 Worker），DSH 升级后依然有效；
-        # 为什么补在壳里而不是升级 Qt，见 dsh_ui/web/compat.py 的模块说明。
-        if dsh_web_compat.install(self.profile):
-            host_log("引擎兼容垫片：已注入 WebEngine（Qt %s）" % qVersion())
-        # 下载必须自己接（2026-10-21 老大报"点下载 session 没反应"）：
-        # QtWebEngine 对没人处理的 downloadRequested **静默取消**，而前端
-        # `a.download` 的 click 早就同步返回了 —— 不报错、不落盘、什么都不发生。
-        # 父对象给 profile：换来源/迁移数据重建 profile 时一起回收，不会残留。
-        self.downloads = dsh_devtools.DownloadManager(
-            self.profile,
-            choose_path=self._ask_download_path,
-            notify=self._download_notify,
-            log=host_log,
-            parent=self.profile,
-        )
+        # profile **只在第一次建**。重建视图（`_reset_webview`、托盘释放后又
+        # 恢复）时复用同一个：同名 profile 再建一个会共用同一个缓存目录
+        # （Qt 报 "Unable to move the cache"），而且 DownloadManager 会被
+        # 挂第二遍——网页下一次下载会弹两次保存框。
+        if self.profile is None:
+            self.profile = QWebEngineProfile("dsh-profile", self)
+            self.profile.setPersistentStoragePath(profile_root)
+            self.profile.setCachePath(cache_dir)
+            # 引擎兼容垫片（2026-11-29）：DSH 0.2.2-rc.5 的 PDF/Word 预览用
+            # pdfjs-dist 6，靠 `Map.prototype.getOrInsertComputed` 缓存方法 Promise；
+            # 内嵌 Chromium 140 没有这个方法，于是浏览器里正常、鲸坞里报
+            # "无法显示 PDF：this[#methodPromises].getOrInsertComputed is not a function"。
+            # 垫片挂在 profile 上（含子框架与 Worker），DSH 升级后依然有效；
+            # 为什么补在壳里而不是升级 Qt，见 dsh_ui/web/compat.py 的模块说明。
+            if dsh_web_compat.install(self.profile):
+                host_log("引擎兼容垫片：已注入 WebEngine（Qt %s）" % qVersion())
+            # 下载必须自己接（2026-10-21 老大报"点下载 session 没反应"）：
+            # QtWebEngine 对没人处理的 downloadRequested **静默取消**，而前端
+            # `a.download` 的 click 早就同步返回了 —— 不报错、不落盘、什么都不发生。
+            # 父对象给 profile：换来源/迁移数据重建 profile 时一起回收，不会残留。
+            self.downloads = dsh_devtools.DownloadManager(
+                self.profile,
+                choose_path=self._ask_download_path,
+                notify=self._download_notify,
+                log=host_log,
+                parent=self.profile,
+            )
         # 拦截器**不在关闭时挂载**：挂上之后每个请求都会回调进 Python
         # （图片、字体、轮询都算），"关闭状态只读一个布尔值"也是有成本的。
         # 关闭时干脆不挂，开关打开时再挂（见 _apply_dev_mode）。
@@ -179,7 +184,13 @@ class ViewMixin:
         except Exception:                                      # noqa: BLE001
             self._show_webpage()
     def _show_webpage(self) -> None:
-        """把 Web 视图露出来，并把加载页的动画停掉（见 _loading_busy）。"""
+        """把 Web 视图露出来，并把加载页的动画停掉（见 _loading_busy）。
+
+        视图被 `release_webview()` 释放后这里什么都不能做：StackAll 里
+        只剩加载页一个子控件，切到不存在的 index 1 只会让 Qt 告警。
+        """
+        if self.view is None:
+            return
         self.stack.setCurrentIndex(1)
         self._loading_busy(False)
     def _force_reveal(self) -> None:
@@ -301,6 +312,77 @@ class ViewMixin:
         # 显式把排队中的删除事件跑掉，后面的 rmtree/copytree 才不会撞上"文件被占用"。
         QApplication.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+# ---- 手动释放网页视图（2026-12-07 老大要求）----
+    def release_webview(self) -> bool:
+        """释放 Web 视图，把网页进程占的内存交还系统。
+
+        用途：用户准备改用**系统浏览器**打开同一个 DSH 时，本机这个
+        WebEngine 就是纯粹的重复占用（实测 300~500 MB 私有内存）。
+        在此之前只有「退出整个应用」一条路，而退出会连带停掉 node 服务——
+        那正是用户想保留的部分。
+
+        为什么不自动做：**红线**。后台丢弃视图会断掉正在流式输出的回复，
+        而且恢复时会丢掉页面里的一切临时状态。所以这里只有用户显式点。
+
+        profile 刻意保留：登录态与缓存在磁盘上，重建视图后不必重新登录。
+        """
+        if self.view is None:
+            return False
+        host_log("释放网页视图：销毁 WebEngine（后台服务继续运行）")
+        # 这两个窗口缓存着旧 page，不关掉会握着已删对象（同 _reset_webview）
+        for name in ("_devwin", "_inspector"):
+            win = getattr(self, name, None)
+            if win is not None:
+                try:
+                    win.close()
+                    win.deleteLater()
+                except RuntimeError:
+                    pass
+                setattr(self, name, None)
+        old = self.view
+        self.view = None
+        self.page = None
+        try:
+            self.stack.removeWidget(old)
+            old.deleteLater()
+        except RuntimeError:
+            pass
+        # deleteLater 是异步的，本地不跑 DeferredDelete 就量不出内存下降
+        QApplication.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        self._set_tip("网页视图已释放，内存已交还系统。\n"
+                      "托盘菜单「重新载入网页」可以随时恢复。")
+        if self.loading_page is not None:
+            self.stack.setCurrentWidget(self.loading_page)
+        # 静止的空进度条：加载页在 StackAll 里一直可见，动画会白烧定时器
+        self._loading_busy(False)
+        self._refresh_menu()
+        return True
+
+    def restore_webview(self) -> bool:
+        """重建被 release_webview 释放的视图并载回入口地址。"""
+        if self.view is not None:
+            return False
+        if self.handle is None:
+            self._info("服务还没就绪，稍等一下再试。")
+            return False
+        self._loading_busy(True)
+        self._set_tip("正在重建网页视图…")
+        self._ensure_webview()
+        self.view.loadFinished.connect(self._on_view_loaded,
+                                       Qt.ConnectionType.UniqueConnection)
+        self.view.load(QUrl(self.handle.url))
+        host_log("恢复网页视图：%s" % str(self.handle.url).split("token=")[0])
+        self._refresh_menu()
+        return True
+
+    def _toggle_webview_memory(self) -> None:
+        """托盘：按当前状态释放或恢复网页视图。"""
+        if self.view is not None:
+            self.release_webview()
+        else:
+            self.restore_webview()
+
     def _reload_page(self):
         """把主视图重新加载回 DSH 首页。
 

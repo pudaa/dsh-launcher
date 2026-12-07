@@ -117,6 +117,17 @@ class TrayMixin:
         self.act_panel = QAction("控制面板…", self)
         self.act_panel.triggered.connect(self._open_panel)
 
+        # 只重启后台 node，不动壳与 WebEngine（2026-12-07 老大要求）：
+        # 插件更新后 DSH 要重启才生效，而重启整个鲸坞没必要——WebEngine
+        # 和已加载的页面都在壳里，跟着重启只是白丢一次会话界面。
+        self.act_restart_service = QAction("重启后台服务", self)
+        self.act_restart_service.triggered.connect(self._restart_service)
+
+        # 释放 / 恢复网页视图：改用系统浏览器看同一个 DSH 时，本机这个
+        # WebEngine 就是纯重复占用。只有显式点才动，不做自动丢弃。
+        self.act_webview_mem = QAction("释放网页内存", self)
+        self.act_webview_mem.triggered.connect(self._toggle_webview_memory)
+
         # 标题栏自适应：视觉偏好因人而异，给一个关掉的开关
         self.act_titlebar = QAction("标题栏跟随界面配色", self)
         self.act_titlebar.setCheckable(True)
@@ -145,6 +156,9 @@ class TrayMixin:
         # 更新它们的文字与可用性），只是不再挂进菜单。
         menu.addAction(act_show)
         menu.addAction(self.act_reload)
+        menu.addAction(self.act_webview_mem)
+        menu.addSeparator()
+        menu.addAction(self.act_restart_service)
 
         # 快捷键挂在主窗口上：托盘菜单里的项只有在菜单打开时才响应按键，
         # 而"页面白了我按 F5"必须随时生效。留着引用，否则 Python 侧被 GC
@@ -164,6 +178,11 @@ class TrayMixin:
         menu.addSeparator()
         menu.addAction(self.act_quit)
 
+        # 菜单项文字/可用性跟着运行状态走：没有视图时「释放」要变成「重新载入」，
+        # 远程会话里不该让人重启本机服务。挂在 aboutToShow 上最省事，也不会漏。
+        menu.aboutToShow.connect(self._refresh_menu)
+        menu.aboutToShow.connect(self._refresh_webview_menu)
+
         self.tray.setContextMenu(menu)
         self.tray.setToolTip(f"{APP_TITLE}\n{HOST_NAME} v{HOST_VERSION}")
         self.tray.activated.connect(
@@ -172,6 +191,17 @@ class TrayMixin:
         self.tray.messageClicked.connect(self._on_tray_message_clicked)
         self.tray.show()
         self._refresh_menu()
+    def _refresh_webview_menu(self) -> None:
+        """托盘里「网页内存」与「重启后台服务」的文字/可用性随状态变。"""
+        released = self.view is None
+        self.act_webview_mem.setText("重新载入网页" if released else "释放网页内存")
+        self.act_webview_mem.setEnabled(self.handle is not None)
+        remote = bool(self.handle is not None
+                      and getattr(self.handle, "remote", ""))
+        self.act_restart_service.setEnabled(self.handle is not None and not remote)
+        self.act_restart_service.setText(
+            "重启后台服务（远程会话中不可用）" if remote else "重启后台服务")
+
     def _refresh_menu(self):
         """按当前版本状态调整菜单可用性——不做无意义的可点项。"""
         info = self.update_info

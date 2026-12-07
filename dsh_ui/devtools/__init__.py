@@ -385,4 +385,41 @@ def selftest_checks() -> list:
     else:
         check('主窗口 profile 真的安装了垫片', wired)
 
+    # --- 2026-12-07 托盘：只重启后台服务 / 释放网页内存 ---
+    # 两个动作都是"壳不该跟着重启"的场景：插件更新只要 node 重启，
+    # 而改用系统浏览器时本机 WebEngine 是纯重复占用。
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    def _src(name):
+        with open(os.path.join(here, 'shell', name), encoding='utf-8') as fh:
+            return fh.read()
+    tray_src = _src('tray.py')
+    view_src = _src('view.py')
+    svc_src = _src('service.py')
+    check('托盘提供「重启后台服务」', 'act_restart_service' in tray_src
+          and '_restart_service' in tray_src)
+    check('托盘提供「释放/重新载入网页」', 'act_webview_mem' in tray_src
+          and '_toggle_webview_memory' in tray_src)
+    check('重启服务只在本地会话可用', 'remote' in svc_src
+          and 'def _restart_service' in svc_src)
+    check('释放视图后可重新载入（走 _ensure_webview）',
+          'def release_webview' in view_src
+          and 'def restore_webview' in view_src
+          and 'def _toggle_webview_memory' in view_src)
+    # 自动丢弃视图是**产品红线**（会断掉流式输出）：释放只能由用户点。
+    # 用 AST 找调用点而不是查字符串——文档里提到这个名字不该算违规。
+    callers = set()
+    try:
+        view_tree = _ast.parse(view_src)
+        for fn in [n for n in _ast.walk(view_tree) if isinstance(n, _ast.FunctionDef)]:
+            for node in _ast.walk(fn):
+                if (isinstance(node, _ast.Call)
+                        and isinstance(node.func, _ast.Attribute)
+                        and node.func.attr == 'release_webview'):
+                    callers.add(fn.name)
+    except SyntaxError as exc:
+        check('释放视图没有挂到自动路径上', False, str(exc))
+    else:
+        check('释放视图没有挂到自动路径上',
+              callers <= {'_toggle_webview_memory'}, '、'.join(sorted(callers)))
+
     return failures

@@ -43,6 +43,13 @@ from dsh_ui.workers import (CheckWorker, DataTaskWorker, DiagnoseWorker, HostChe
 
 
 MEM_LOG_MAX_BYTES = 2 * 1024 * 1024
+
+#: mem.log 的采样间隔。**不要**复用 `dsh_ui.panel.styles.MEM_SAMPLE_MS`：
+#: 那是面板里内存条 2 秒刷新一次的节奏，而这里每一轮要做的是「枚举整棵
+#: 进程树 + 进渲染进程读 JS 堆与 DOM 节点数 + 落盘」。2026-12-07 老大报
+#: 「用起来卡、输入慢半拍」，查到的就是它被 2 秒的节奏带着跑了——
+#: 界面线程每 2 秒被抢一次，正好够让人感觉输入迟一拍。
+MEM_LOG_INTERVAL_MS = 60_000
 MEM_WEB_WARN_MB = 1200
 
 
@@ -101,7 +108,7 @@ class PanelMixin:
         if self._mem_timer is not None:
             return
         t = QTimer(self)
-        t.setInterval(MEM_SAMPLE_MS)
+        t.setInterval(MEM_LOG_INTERVAL_MS)
         t.timeout.connect(self._mem_tick)
         t.start()
         self._mem_timer = t
@@ -112,7 +119,9 @@ class PanelMixin:
             host_log("内存采样失败：%s: %s" % (type(e).__name__, e))
             return
         page = getattr(self, "page", None)   # __init__ 里到 _ensure_webview 之前还没有它
-        if page is None:
+        # 窗口收进托盘/最小化时不必进渲染进程：日志里的 JS 堆与 DOM 数只在
+        # 用户看得见的时候有意义，而这一跳是本轮最贵的一次跨进程同步。
+        if page is None or not self.isVisible():
             self._write_mem(snap, "")
             return
         try:

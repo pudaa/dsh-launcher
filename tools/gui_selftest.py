@@ -1867,8 +1867,17 @@ def health_checks() -> list:
           "def snapshot(" in procmem_src and "webengine" in procmem_src)
     check("内存按 PrivateBytes 判读而不是 WorkingSet",
           "PagefileUsage" in procmem_src)
-    check("主窗口每分钟落一行 mem.log",
-          "MEM_SAMPLE_MS" in gui and "mem.log" in gui)
+    # 2026-12-07：这条断言以前查的是 `MEM_SAMPLE_MS`——而真正跑定时器的
+    # `dsh_ui/shell/panel.py` 早就改成从面板借常量（2000ms）了，于是断言
+    # 一直在看一个没人用的常量，绿灯着跑了很久。现在直接钉真正的采样间隔。
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(_root, "dsh_ui", "shell", "panel.py"),
+              encoding="utf-8") as _fh:
+        panel_src = _fh.read()
+    check("主窗口每分钟落一行 mem.log（不被面板 2 秒节奏带偏）",
+          "MEM_LOG_INTERVAL_MS = 60_000" in panel_src
+          and "setInterval(MEM_LOG_INTERVAL_MS)" in panel_src,
+          "MEM_LOG_INTERVAL_MS" if "MEM_LOG_INTERVAL_MS" in panel_src else "缺失")
 
     # ⑫ 下载（2026-10-21 用户报"点下载 session 没反应"）
     # QtWebEngine 对没人接的 downloadRequested 是**静默取消**，而前端
