@@ -126,6 +126,7 @@ GitHub Actions 会运行自测、构建 exe、创建 Release。工作流校验 t
 </p>
 
 服务就绪之前，窗口先给出一屏等待页：不谎报进度，等久了才报秒数。
+动效原片：[splash-wait.mp4](docs/images/splash-wait.mp4)（6 秒，3.9 MB）。
 
 ### 主界面
 
