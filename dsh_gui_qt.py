@@ -313,6 +313,7 @@ class MainWindow(WindowFrameMixin, ViewMixin, TitlebarMixin, TrayMixin,
         self.profile = None
         self.downloads = None             # 下载处理器（父对象是 profile，随它回收）
         self.loading_page = None
+        self.splash = None                # 加载页（自绘，见 dsh_ui/shell/splash.py）
         # 页面观测记录在窗口创建之前就存在：开发者模式可能在运行中被打开，
         # 那时要能回看"打开之前"发生的报错。
         self.recorder = dsh_devtools.Recorder()

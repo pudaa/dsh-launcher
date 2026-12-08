@@ -35,6 +35,8 @@ speedtest.txt
 .tmp-selftest/
 dl-selftest-*/
 dsh-datatask-*/
+# gui_selftest 的 QWebEngine 沙箱 profile（同理会落到 cwd）
+dsh-smoke-profile-*/
 build/probe-results/
 # 本机测试启动器（固定走 .venv-6113，个人使用，不进仓库）
 start-6113.bat

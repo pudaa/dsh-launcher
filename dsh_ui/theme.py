@@ -1295,15 +1295,15 @@ def active_tooltip() -> ToolTipCard | None:
 
 
 def style_loading_page(page: QWidget, pal: dict | None = None) -> None:
-    """启动加载页：底色与提示文字跟随主题，避免深色界面先闪一片白。"""
+    """启动加载页的兜底底色。
+
+    页面本身是自绘的（见 `dsh_ui/shell/splash.py`：底色、网格、文字都在
+    paintEvent 里画）。这里只留一层样式表兜住"还没轮到第一次绘制"那一帧 ——
+    深色界面下不能先闪一片系统白。
+    """
     p = pal or palette_now()
-    page.setStyleSheet("""
-QWidget#loadingPage { background: %(bg)s; }
-QLabel#loadingTip { color: %(dim)s; font-family: %(font)s; font-size: 13px; }
-QProgressBar { background: %(hover)s; border: none; }
-QProgressBar::chunk { background: %(accent)s; }
-""" % {"bg": p["bg"], "dim": p["dim"], "hover": p["hover"],
-       "accent": p["accent"], "font": FONT})
+    page.setStyleSheet("QWidget#loadingPage { background: %(bg)s; }"
+                       % {"bg": p["bg"]})
 
 
 # ------------------------------------------------------------------ 提示窗口

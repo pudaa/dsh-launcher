@@ -115,6 +115,18 @@ GitHub Actions 会运行自测、构建 exe、创建 Release。工作流校验 t
 截图都是真实窗口，不是效果图。背景与标题由本地模型生成，配色取自 DSH 官方的设计令牌——
 浅色底 `#ffffff` / `#4176e6`，深色底 `#151517` / `#679efe`。页面随系统明暗自动切换配图。
 
+### 启动加载页
+
+<p align="center">
+  <img src="docs/images/splash-frames.webp" alt="启动加载页：深浅两套配色下的入场、等待与点击涟漪" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/images/splash-wait.gif" alt="启动加载页动效" width="100%">
+</p>
+
+服务就绪之前，窗口先给出一屏等待页：不谎报进度，等久了才报秒数。
+
 ### 主界面
 
 <p align="center">

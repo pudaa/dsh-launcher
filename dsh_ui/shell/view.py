@@ -354,7 +354,7 @@ class ViewMixin:
                       "托盘菜单「重新载入网页」可以随时恢复。")
         if self.loading_page is not None:
             self.stack.setCurrentWidget(self.loading_page)
-        # 静止的空进度条：加载页在 StackAll 里一直可见，动画会白烧定时器
+        # 停掉加载页的动效：它在 StackAll 里一直可见，动画会白烧定时器
         self._loading_busy(False)
         self._refresh_menu()
         return True

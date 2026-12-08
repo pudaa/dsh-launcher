@@ -93,10 +93,11 @@ class StartupWorker(QThread):
             handle = contract.launch(inst, port, self.logf, cwd=config.log_dir())
             contract.save_state(handle)
 
-            def tick(h):
-                self.progress.emit("等待服务就绪… %ds" % int(time.time() - h.started_at))
-
-            contract.wait_ready(handle, on_tick=tick)
+            # 这里**不再逐秒 emit 计时**：启动期间界面线程正忙着建 WebEngine
+            # （约 2 秒）、取色、建面板，排队的信号晚到会被一口气倒进界面，
+            # 数字就会"2 秒跳到 5 秒"。等待时长由加载页自己按 monotonic 现算
+            # （见 dsh_ui/shell/splash.py），跨线程只传状态、不传时间。
+            contract.wait_ready(handle)
             contract.save_state(handle)
             self.ready.emit(handle)
         except DshError as e:
@@ -344,8 +345,9 @@ class UpdateWorker(QThread):
             if port and contract.tcp_open(inst.profile.get("service_host", "127.0.0.1"), port):
                 port = 0
             h = contract.launch(inst, port, self.logf, cwd=config.log_dir())
-            contract.wait_ready(h, on_tick=lambda x: self.line.emit(
-                "等待服务就绪… %ds" % int(time.time() - x.started_at)))
+            # 同上：等待期间只报一次状态，不逐秒刷日志（刷出来也是一串跳着的数字）。
+            self.line.emit("等待服务就绪…")
+            contract.wait_ready(h)
             contract.save_state(h)
             box["handle"] = h
 

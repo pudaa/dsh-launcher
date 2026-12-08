@@ -121,7 +121,6 @@ class ServiceMixin:
         if ok:
             host_log("环境准备完成，重新启动服务")
             self.act_setup.setEnabled(False)
-            self._set_tip("环境已就绪，正在启动…")
             self.stack.setCurrentIndex(0)
             self._loading_busy(True)
             self._launch_startup()
@@ -133,7 +132,6 @@ class ServiceMixin:
     def _prepare_env(self):
         self.stack.setCurrentIndex(0)
         self._loading_busy(True)
-        self._set_tip("正在检查运行环境…")
         # route=False：**这是"回到本机"，不是一次新的启动**。
         # 传 True 会去读启动途径配置——从远程断开时又把用户连回远程，
         # 或者每次断开都弹一遍选择面板。
@@ -251,7 +249,6 @@ class ServiceMixin:
             self._prepare_env()
             return
         # 切换后必须清掉"启动路径"缓存里那个已就绪标记
-        self._set_tip("正在用 %s 启动…" % version)
         self._refresh_versions_page()
         self._prepare_env()
 
@@ -328,7 +325,6 @@ class ServiceMixin:
         self._swapping = True
         self.stack.setCurrentIndex(0)
         self._loading_busy(True)
-        self._set_tip("正在按新配置重启服务…")
         w = ServiceSwapWorker(self.handle, config.service_log())
         self._swap_worker = w
 

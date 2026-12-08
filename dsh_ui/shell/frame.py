@@ -19,9 +19,9 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWebEngineCore import QWebEngineProfile
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
-                               QLabel, QMainWindow, QPlainTextEdit, QProgressBar,
+                               QMainWindow, QPlainTextEdit,
                                QPushButton, QStackedLayout, QStackedWidget,
-                               QSystemTrayIcon, QVBoxLayout, QWidget)
+                               QSystemTrayIcon, QWidget)
 
 from dsh_host import (config, contract, dwm, lifecycle, procmem, provision, remote,
                       selfupdate, storage, updater)
@@ -32,6 +32,7 @@ from dsh_ui import console as dsh_console
 from dsh_ui import devtools as dsh_devtools
 from dsh_ui import panel as dsh_panel
 from dsh_ui import theme as dsh_theme
+from dsh_ui.shell import splash as dsh_splash
 from dsh_ui.dialogs import (DataTaskDialog, HostUpdateDialog, OnboardingDialog,
                             ReinstallDialog, UpdateDialog)
 from dsh_ui.prelude import *        # noqa: F401,F403
@@ -47,56 +48,39 @@ class WindowFrameMixin:
                 "_swap_worker", "_data_worker", "_remote_worker")
 
     def _build_loading_page(self):
-        page = QWidget()
+        """建加载页。自绘的入场屏，实现在 `dsh_ui/shell/splash.py`。"""
+        page = dsh_splash.SplashView()
         page.setObjectName("loadingPage")
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(0, 0, 0, 0)
-        bar = QProgressBar()
-        bar.setRange(0, 0)
-        bar.setTextVisible(False)
-        bar.setFixedHeight(3)
-        # 必须留引用：加载页在 StackAll 里**一直可见**，indeterminate 进度条的
-        # 动画定时器也会一直跑。2026-10-24 实测这不只是白烧 CPU——它还是
-        # 「打开原生 <select> 弹层后 Web 视图停止呈现」的触发条件（把加载页
-        # 换成静止版就不复现）。所以 Web 视图露出来之后必须把它停下来。
-        self.progress = bar
-        self.tip = QLabel("正在启动 DSH 服务…")
-        self.tip.setObjectName("loadingTip")
-        self.tip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.tip.setWordWrap(True)
-        lay.addWidget(bar)
-        lay.addStretch(1)
-        lay.addWidget(self.tip)
-        lay.addStretch(1)
-        # 深色界面下不要让启动瞬间先闪一片系统白
+        # 自绘之前（窗口刚创建、还没轮到第一次 paintEvent）露出来的应该是
+        # 主题底色，而不是系统白。这一层样式表就是那一下的兜底。
         dsh_theme.style_loading_page(page)
+        self.splash = page
         self.loading_page = page
         self.stack.addWidget(page)
     def _set_tip(self, text: str):
-        self.tip.setText(text)
-    def _loading_busy(self, busy: bool) -> None:
-        """加载页动画的开关。
+        splash = getattr(self, "splash", None)
+        if splash is not None:
+            splash.set_stage(text)
 
-        StackAll 下加载页始终处于 show 状态，所以 indeterminate 进度条
-        （range 0..0）的动画**会一直跑**，即使 Web 视图早就盖在它上面。
-        两个后果：
+    def _loading_busy(self, busy: bool) -> None:
+        """加载页动效的开关。
+
+        StackAll 下加载页始终处于 show 状态，所以页面里的任何持续动画
+        （背景网格波浪、扫描线的定时器）**都会一直跑**，即使 Web 视图早就
+        盖在它上面。两个后果：
           1. 白烧一个定时器（项目纪律：没在用就不占资源）；
           2. 2026-10-24 实测：这个持续重绘是「打开原生弹层后 Web 视图停止
              呈现」的触发条件——把加载页换成静止版就复现不出来。
-        所以视图露出来后调 busy=False（定成静止的 0/1 空条），需要再显示
-        加载页时（换来源/重启服务/重新准备环境）调 busy=True 恢复动画。
+        所以视图露出来后调 busy=False（停定时器、扔掉缓存位图），需要再
+        显示加载页时（换来源/重启服务/重新准备环境）调 busy=True 恢复。
         """
-        bar = getattr(self, "progress", None)
-        if bar is None:
+        splash = getattr(self, "splash", None)
+        if splash is None:
             return
         try:
-            if busy:
-                bar.setRange(0, 0)
-            else:
-                bar.setRange(0, 1)
-                bar.setValue(0)
+            splash.set_busy(busy)
         except RuntimeError:
-            pass
+            pass                      # 控件已随窗口销毁
     def _show_main(self):
         self.showNormal()
         self.raise_()
@@ -188,7 +172,9 @@ class WindowFrameMixin:
         self.starter = StartupWorker(requested_service_port(),
                                      bool(config.get("port_auto_fallback")),
                                      config.service_log())
-        self.starter.progress.connect(self._set_tip)
+        # 启动阶段的常规进度**不上面**：加载页默认不说话（2026-12-08 老大反馈
+        # 「正在启动 DSH 服务…」是废话），但阶段信息对排查有用，落到日志里。
+        self.starter.progress.connect(host_log)
         self.starter.ready.connect(self._on_ready)
         self.starter.failed.connect(self._on_failed)
         self.starter.needs_setup.connect(self._on_needs_setup)

@@ -1781,13 +1781,33 @@ def health_checks() -> list:
           and "installEventFilter(self)" in dev)
     check("弹层 Show 的同一拍就补帧（delay=0 实测能直接prevent）",
           "self._schedule(0)" in dev)
-    # 根因侧：加载页在 StackAll 里一直可见，indeterminate 进度条的动画定时器
-    # 会永远跑；它既是白烧资源，也是"原生弹层后停帧"的触发条件。
-    check("加载页进度条在 Web 视图露出后停掉动画",
-          "self.progress = bar" in gui and "def _loading_busy(" in gui
+    # 根因侧：加载页在 StackAll 里一直可见，页面里的动画定时器会永远跑；
+    # 它既是白烧资源，也是"原生弹层后停帧"的触发条件（2026-10-24）。
+    check("加载页动效随 Web 视图露出停掉（定时器 + 缓存位图一起扔）",
+          "def _loading_busy(" in gui and "splash.set_busy(busy)" in gui
+          and "self._motion.stop()" in gui and "_drop_scene()" in gui
           and "self._loading_busy(False)" in gui)
     check("需要重新显示加载页时恢复动画",
           gui.count("self._loading_busy(True)") >= 3)
+    # 计时跳数的根因：后台线程按秒 emit 数字，而启动期间界面线程正忙着建
+    # WebEngine，排队的信号晚到会被一口气倒进界面。数字只能由界面线程现算。
+    check("等待计时不再由后台线程逐秒 emit",
+          "等待服务就绪… %ds" not in gui)
+    check("加载页的计时由界面线程按 monotonic 现算",
+          "time.monotonic()" in gui and "已等待 %.1f 秒" in gui)
+    check("加载页入场是一条 reveal 动画驱动（不逐条淡入）",
+          "reveal = Property(" in gui and "stageAlpha = Property(" in gui
+          and "dsh_theme.EASE" in gui)
+    # 2026-12-08 老大实测：横向扫描线在 38 秒冷启动里只走到左半区，被读成进度条。
+    # 形状决定读法，所以整条去掉 —— 这两条防止有人再把它加回来。
+    check("加载页没有横向进度条（会被读成进度）",
+          "self.progress = bar" not in gui and "TRACK_W" not in gui)
+    check("加载页支持点按涟漪（碰撞靠亮度叠加）",
+          "def add_ripple(" in gui and "def mousePressEvent(" in gui
+          and "RIPPLE_AMP" in gui)
+    check("加载页默认不说话（常规启动不写「正在启动」）",
+          'stage: str = ""' in gui
+          and "self.starter.progress.connect(host_log)" in gui)
 
     # ⑨b 渲染后端（2026-10-24 闪退定案）
     # 两次 dump 逐帧相同：Chrome_InProcGpuThread 里 Qt6WebEngineCore+0xd224d3，
