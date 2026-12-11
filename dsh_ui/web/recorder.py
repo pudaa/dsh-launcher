@@ -17,10 +17,6 @@ from PySide6.QtCore import (QEvent, QObject, QRegularExpression, Qt, QTimer,
                              QUrl)
 from PySide6.QtGui import (QColor, QFont, QTextCharFormat, QTextCursor,
                            QTextDocument, QSyntaxHighlighter)
-from PySide6.QtWebEngineCore import (QWebEngineDownloadRequest, QWebEnginePage,
-                                     QWebEngineProfile, QWebEngineSettings,
-                                     QWebEngineUrlRequestInterceptor)
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup,
                                QFileDialog,
                                QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -154,27 +150,3 @@ class Recorder:
         with self._lock:
             return len(self.console), len(self.net)
 
-class RequestRecorder(QWebEngineUrlRequestInterceptor):
-    """把页面发出的请求抄一份给 Recorder。
-
-    注意 `interceptRequest` 每次请求都会被调用一次（含图片、字体、XHR），
-    所以首行就是廉价的开关判断，关闭状态下 Python 侧只做一次属性读取。
-    """
-
-    def __init__(self, recorder: Recorder, parent=None):
-        super().__init__(parent)
-        self._rec = recorder
-
-    def interceptRequest(self, info) -> None:                   # noqa: N802
-        if not self._rec.net_enabled:
-            return
-        try:
-            u = info.requestUrl()
-            if u.scheme().lower() in ("data", "blob", "devtools", "chrome",
-                                      "chrome-error"):
-                return
-            method = bytes(info.requestMethod()).decode("utf-8", "replace")
-            self._rec.add_net(method, _resource_type(info), redact(u.toString()))
-        except Exception:                                      # noqa: BLE001
-            # 观测层出任何问题都不能影响页面本身
-            pass

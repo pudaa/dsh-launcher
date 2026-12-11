@@ -105,8 +105,6 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QProgressBar, QStackedLayout,
     QStackedWidget, QPlainTextEdit, QPushButton, QFileDialog,
 )
-from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWebEngineCore import QWebEngineProfile
 
 from dsh_ui import console as dsh_console
 from dsh_ui import devtools as dsh_devtools
@@ -115,6 +113,7 @@ from dsh_ui.prelude import *   # noqa: F401,F403
 # 下划线开头的工具 star-import 不带，但 tools/ 里一直在直接取用，
 # 继续从入口导出（保持这些脚本不用改）。
 from dsh_ui.prelude import _asset_dir, _parse_probe_color  # noqa: F401
+from dsh_ui.shell.activity import ActivityMixin
 from dsh_ui.shell.frame import WindowFrameMixin
 from dsh_ui.shell.panel import PanelMixin
 from dsh_ui.shell.service import ServiceMixin
@@ -287,8 +286,8 @@ MEM_SAMPLE_MS = 60_000
 #: 上限：窗口内超过次数就停止，明确告知用户重启应用。
 
 
-class MainWindow(WindowFrameMixin, ViewMixin, TitlebarMixin, TrayMixin,
-                 ServiceMixin, UpdatesMixin, PanelMixin, QMainWindow):
+class MainWindow(ActivityMixin, WindowFrameMixin, ViewMixin, TitlebarMixin,
+                 TrayMixin, ServiceMixin, UpdatesMixin, PanelMixin, QMainWindow):
     """主窗口。
 
     按职责拆成七个 mixin（`dsh_ui/shell/`）：每个分支只放方法，状态全部在
@@ -312,6 +311,10 @@ class MainWindow(WindowFrameMixin, ViewMixin, TitlebarMixin, TrayMixin,
         self.view = None
         self.profile = None
         self.downloads = None             # 下载处理器（父对象是 profile，随它回收）
+        #: 仅后台启动时把页面交给系统浏览器；用户点过「载入到窗口内」后置 True，
+        #: 之后的重建都按"要窗口内视图"处理。
+        self._webview_forced = False
+        self._browser_opened = False
         self.loading_page = None
         self.splash = None                # 加载页（自绘，见 dsh_ui/shell/splash.py）
         # 页面观测记录在窗口创建之前就存在：开发者模式可能在运行中被打开，
@@ -369,7 +372,10 @@ class MainWindow(WindowFrameMixin, ViewMixin, TitlebarMixin, TrayMixin,
         # 原先排在"服务就绪之后"串行执行——正好压在用户最焦虑的那一刻。
         # 挪到这里与服务启动并行：代价是加载页刚出现时顿一下，但那时用户还没
         # 盯住它，比结尾白 2 秒好得多。（2026-10-20，对照官方桌面端后的优化）
-        QTimer.singleShot(80, self._ensure_webview)
+        # 仅后台启动时**不预热 WebEngine**：这时窗口里根本没有网页，建 profile
+        # 与视图只是白占（实测 profile 一项就要 60~95 MB，还要拉起子进程）。
+        if self._wants_inapp_webview():
+            QTimer.singleShot(80, self._ensure_webview)
         self._build_tray()
         # 原生弹层（<select> 等）出现/关闭时给 Web 视图补一帧。
         # 2026-10-24 实测：QtWebEngine 6.11 打开原生弹层后主视图会停帧（透明），
@@ -382,6 +388,8 @@ class MainWindow(WindowFrameMixin, ViewMixin, TitlebarMixin, TrayMixin,
         # 内存采样（2026-10-21）：先启动、后采样——它只是在旁边记数字，
         # 不参与任何启动决策，绝不能拖慢首屏。
         self._start_mem_watch()
+        # 任务提示：只读跟随会话日志（远程会话时自动暂停，见 activity.py）
+        self._start_activity()
 
 
     # ----------------------------------------------------------- 界面
@@ -569,6 +577,10 @@ def main() -> int:
     app_name = "DSH-Web-qt%s" % qVersion()
     QApplication.setApplicationName(app_name)
     QApplication.setOrganizationName("DSH")
+    # WebEngine 的库要到真正建视图时才导入（2026-12-09），而 Qt 要求这个属性
+    # 必须在 QApplication 之前设好；以前是 `import QtWebEngineWidgets` 顺带设的。
+    QApplication.setAttribute(
+        Qt.ApplicationAttribute.AA_ShareOpenGLContexts, True)
     app = QApplication(sys.argv)
 
     # **最后一个窗口关闭不等于退出**（2026-10-20 体检发现，实测复现）。

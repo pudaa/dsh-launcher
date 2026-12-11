@@ -11,38 +11,63 @@
 """
 from __future__ import annotations
 
-from dsh_ui.web.recorder import *     # noqa: F401,F403
-from dsh_ui.web.recorder import _as_json  # noqa: F401  (主窗口直接取用)
-from dsh_ui.web.page import *         # noqa: F401,F403
-from dsh_ui.web.downloads import *    # noqa: F401,F403
-from dsh_ui.devtools.window import *  # noqa: F401,F403
-# -*- coding: utf-8 -*-
-"""开发者模式（兼容入口）。
+# 实现模块**按需导入**（2026-12-09）。
+#
+# 这里原本是 `from dsh_ui.web.* import *`：只要有人 import 本模块，整个进程就
+# 会把 Qt6WebEngineCore.dll 映射进来（实测 196 MB 镜像提交、44 MB 常驻）。
+# 而"仅后台启动"（start_mode=background）根本不建网页，这笔钱不该付。
+#
+# 对外名字一个不少：`dsh_devtools.ShellPage` / `DownloadManager` / `Recorder`
+# / `InspectorWindow` / `_as_json` …… 照旧能取到，只是第一次取用时才导入。
+# `dsh_gui_qt.py` 与四个自测脚本都以 `dsh_devtools.xxx` 的形式取名字，所以
+# 这条兼容层必须留着。
+# 轻量件（不碰 WebEngine）随模块导入：主窗口构造时就要 Recorder 与
+# PopupRepaintGuard，它们只依赖 QtCore/QtWidgets，没有引擎开销。
+from dsh_ui.web.popup import *            # noqa: F401,F403
+from dsh_ui.web.recorder import *         # noqa: F401,F403
+from dsh_ui.web.recorder import _as_json  # noqa: F401  (import * 不带下划线名)
 
-2026-11-12 拆分
---------------
-这个文件原有 2400 行：页面子类、下载处理、观测记录、开发者窗口、自测全在
-一起。现在实现分成四个模块，这里只保留**重新导出**与**自测**：
+_LAZY_MODULES = (
+    "dsh_ui.web.page",
+    "dsh_ui.web.downloads",
+    "dsh_ui.web.interceptor",
+    "dsh_ui.devtools.window",
+)
 
-    dsh_ui/web/recorder.py     控制台与网络事件缓冲
-    dsh_ui/web/page.py         页面子类、弹层补帧、外链与剪贴板策略
-    dsh_ui/web/downloads.py    下载拦截与落盘
-    dsh_ui/devtools/window.py  日志台与 DevTools 宿主
 
-`dsh_gui_qt.py` 一直以 `dsh_devtools.xxx` 的形式取名字，所以这里必须把公共名
-继续导出，否则主窗口和四个自测脚本会一起断。
-"""
-
-from dsh_ui.web.recorder import *    # noqa: F401,F403
-from dsh_ui.web.page import *        # noqa: F401,F403
-from dsh_ui.web.downloads import *   # noqa: F401,F403
-from dsh_ui.devtools.window import * # noqa: F401,F403
+def __getattr__(name):
+    """按模块顺序解析名字（PEP 562），命中后缓存，后续取用不再走这里。"""
+    if name.startswith("__"):
+        raise AttributeError(name)
+    import importlib
+    for mod_name in _LAZY_MODULES:
+        mod = importlib.import_module(mod_name)
+        if hasattr(mod, name):
+            value = getattr(mod, name)
+            globals()[name] = value
+            return value
+    raise AttributeError("module %r has no attribute %r" % (__name__, name))
 
 import ast as _ast                  # noqa: F401  自测里要用
 import os as _os                    # noqa: F401
 
 def selftest_checks() -> list:
     """纯逻辑断言（不构造 WebEngine）。挂在 GUI 自测的两条分支上。"""
+    # 实现模块按需导入（见文件头的 _LAZY_MODULES）。这里搬的正是原来模块级
+    # 星号导入带来的那一批名字——不仅有 ShellPage/DownloadManager，也包括
+    # os/deque/QUrl 这类顺带进来的；少搬一个，下面的断言就会 NameError。
+    # 只有自测（CI 与手工体检）会走到这里，正常启动不碰。
+    import dsh_ui.devtools.window as _win_mod
+    import dsh_ui.web.downloads as _dl_mod
+    import dsh_ui.web.interceptor as _itc_mod
+    import dsh_ui.web.page as _page_mod
+    import dsh_ui.web.recorder as _rec_mod
+    for _m in (_rec_mod, _page_mod, _dl_mod, _itc_mod, _win_mod):
+        for _n, _v in vars(_m).items():
+            if not _n.startswith("_"):
+                globals()[_n] = _v
+    globals()["_as_json"] = _rec_mod._as_json
+
     failures: list[str] = []
 
     def check(name: str, ok: bool, extra: str = "") -> None:
@@ -395,6 +420,11 @@ def selftest_checks() -> list:
     tray_src = _src('tray.py')
     view_src = _src('view.py')
     svc_src = _src('service.py')
+    try:
+        with open(os.path.join(here, 'panel', 'pages.py'), encoding='utf-8') as fh:
+            pages_src = fh.read()
+    except OSError:
+        pages_src = ''
     check('托盘提供「重启后台服务」', 'act_restart_service' in tray_src
           and '_restart_service' in tray_src)
     check('托盘提供「释放/重新载入网页」', 'act_webview_mem' in tray_src
@@ -405,6 +435,26 @@ def selftest_checks() -> list:
           'def release_webview' in view_src
           and 'def restore_webview' in view_src
           and 'def _toggle_webview_memory' in view_src)
+    # 2026-12-09：启动途径多一个「仅后台启动」——服务照起，网页交给系统浏览器，
+    # 窗口里连 profile 都不建（那正是要省的那部分）。
+    check('提供「仅后台启动」启动途径',
+          '("仅后台启动", "background")' in pages_src
+          and 'def _wants_inapp_webview' in view_src
+          and '_wants_inapp_webview' in svc_src)
+    check('仅后台启动不在窗口里建网页视图',
+          '_wants_inapp_webview' in view_src
+          and 'def _open_in_browser' in view_src
+          and 'self._open_in_browser(handle.url)' in svc_src)
+
+    # 2026-12-11：界面不写解释性文案（"内存已交还系统"/"托盘菜单可以恢复"都删了）。
+    check('释放后的界面不写解释性文案',
+          '内存已交还系统' not in view_src
+          and '可以随时恢复' not in view_src)
+    # 释放之后窗口是块空板，托盘入口要改去浏览器。
+    check('释放后「显示主窗口」改去浏览器',
+          'def _show_main_or_browser' in view_src
+          and '_show_main_or_browser' in tray_src
+          and 'act_show' in tray_src)
     # 自动丢弃视图是**产品红线**（会断掉流式输出）：释放只能由用户点。
     # 用 AST 找调用点而不是查字符串——文档里提到这个名字不该算违规。
     callers = set()
@@ -421,5 +471,34 @@ def selftest_checks() -> list:
     else:
         check('释放视图没有挂到自动路径上',
               callers <= {'_toggle_webview_memory'}, '、'.join(sorted(callers)))
+
+    # --- 2026-12-11 任务提示：只读会话旁路 + 右下角提示 ---
+    # 这里只做**源码契约**断言；真正的解析行为由 tools/sessionwatch_selftest.py
+    # （CI 里跑合成会话）兜住，两者分工不同。
+    def _read(rel):
+        try:
+            with open(os.path.join(here, rel), encoding='utf-8') as fh:
+                return fh.read()
+        except OSError:
+            return ''
+    watch_src = _read(os.path.join('..', 'dsh_host', 'sessionwatch.py'))
+    toast_src = _read(os.path.join('shell', 'toast.py'))
+    activity_src = _read(os.path.join('shell', 'activity.py'))
+    entry_src = _read(os.path.join('..', 'dsh_gui_qt.py'))
+    check('任务提示：旁路只读且缺依赖可降级',
+          'def poll' in watch_src and '_zstd is None' in watch_src
+          and 'delegationDepth' in watch_src and 'MAX_READ' in watch_src)
+    # 界面层不得出现 DSH 私有路径/文件名/事件名（硬约束）：文本与代码都不许带。
+    check('任务提示：界面层不出现 DSH 私有信息',
+          'session.v4' not in toast_src and 'session.v4' not in activity_src
+          and 'sessions' not in toast_src and 'DSH_HOME' not in activity_src
+          and 'DSH_HOME' not in toast_src)
+    check('任务提示：提示卡走项目令牌',
+          'dsh_theme.RADIUS' in toast_src and 'pal["card"]' in toast_src
+          and 'dsh_theme.MS' in toast_src)
+    check('任务提示：主窗口真的启动了它',
+          'ActivityMixin' in entry_src and '_start_activity()' in entry_src)
+    check('任务提示：开关接进了控制面板',
+          'notify_task_done' in pages_src and 'toast_duration_ms' in pages_src)
 
     return failures

@@ -1904,8 +1904,11 @@ def health_checks() -> list:
     # `a.download` 的 click 同步返回——去掉处理器的症状就是"点了没反应"。
     check("下载信号被接上（否则被静默取消）",
           "class DownloadManager" in dev and "downloadRequested.connect" in dev)
+    # 2026-12-09：WebEngine 改成按需导入后，主窗口不再写 `dsh_devtools.DownloadManager`，
+    # 而是在 `_ensure_webview` 里显式导入再构造——断言跟着钉"导入 + 构造 + 选路径"。
     check("主窗口在 profile 创建时挂下载管理器",
-          "dsh_devtools.DownloadManager(" in gui
+          "from dsh_ui.web.downloads import DownloadManager" in gui
+          and "self.downloads = DownloadManager(" in gui
           and "choose_path=self._ask_download_path" in gui)
     check("保存位置由用户选择，取消时显式 cancel",
           "getSaveFileName" in gui and "request.cancel()" in dev)

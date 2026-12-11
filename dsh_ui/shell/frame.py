@@ -16,8 +16,6 @@ from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRect, QStandardPa
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QIcon, QImage,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
                                QMainWindow, QPlainTextEdit,
                                QPushButton, QStackedLayout, QStackedWidget,
@@ -116,6 +114,7 @@ class WindowFrameMixin:
             self._info("正在建立远程连接，请等它结束再退出。\n\n"
                        "（远端冷启动最多需要一两分钟，界面上有进度。）")
             return
+        self._stop_activity()
         host_log("用户退出，连带停止后台服务")
         # 先收尾面板的后台线程。线程在解释器退出时还活着会让 Qt 直接 abort，
         # 而 abort 会丢掉未刷出的日志缓冲——那会让"退出"变成一件莫名其妙的事。

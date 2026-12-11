@@ -16,8 +16,6 @@ from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRect, QStandardPa
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QIcon, QImage,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
                                QLabel, QMainWindow, QPlainTextEdit, QProgressBar,
                                QComboBox, QPushButton, QStackedLayout, QStackedWidget,
@@ -63,14 +61,21 @@ class ServiceMixin:
         else:
             host_log("服务就绪：%s | 端口 %s | 来源 %s"
                      % (handle.install.describe(), handle.port, handle.install.source))
-        self._ensure_webview()
-        # UniqueConnection：`_on_ready` 会被 StartupWorker 与 `_swap_service.done`
-        # 反复调用（换来源、迁移数据后重启服务）。不加这个，一次加载会触发 N 条
-        # 渲染探针链 + N 条取色链（取色带整窗位图回读，最贵的一项）。
-        self.view.loadFinished.connect(self._on_view_loaded,
-                                       Qt.ConnectionType.UniqueConnection)
-        self.view.load(QUrl(handle.url))
-        QTimer.singleShot(15000, self, self._force_reveal)
+        # 远程会话一律留在窗口里：那条地址是本机隧道端口，交给浏览器看也行，
+        # 但用户连远程时看的就是这个窗口，别把页面推到别处。
+        if self._wants_inapp_webview() or is_remote:
+            self._ensure_webview()
+            # UniqueConnection：`_on_ready` 会被 StartupWorker 与 `_swap_service.done`
+            # 反复调用（换来源、迁移数据后重启服务）。不加这个，一次加载会触发 N 条
+            # 渲染探针链 + N 条取色链（取色带整窗位图回读，最贵的一项）。
+            self.view.loadFinished.connect(self._on_view_loaded,
+                                           Qt.ConnectionType.UniqueConnection)
+            self.view.load(QUrl(handle.url))
+            QTimer.singleShot(15000, self, self._force_reveal)
+        else:
+            # 仅后台启动：同一个 DSH 交给系统浏览器看。窗口留着（托盘、面板、
+            # 状态都在），但里面不建网页——那正是这次要省掉的部分。
+            self._open_in_browser(handle.url)
         self._refresh_menu()
         if is_remote:
             # 远程不做版本复验、不查更新：那台机器上的 DSH 是它自己的事，
@@ -143,9 +148,11 @@ class ServiceMixin:
         机器**，这时再自动起一份本地服务纯属浪费（600 MB 上下、还要等十几秒）。
 
         `start_mode`：
-          local  —— 起本机（默认，和以前一致）
-          remote —— 直接连 `start_remote_host` 指定的主机
-          ask    —— 每次启动问一次。使用场景不固定的人用这个
+          local      —— 起本机（默认，和以前一致）
+          background —— 起本机，但窗口里不建网页，服务就绪后交给系统浏览器
+                        （2026-12-09；不建 profile 与视图，省的就是那部分）
+          remote     —— 直接连 `start_remote_host` 指定的主机
+          ask        —— 每次启动问一次。使用场景不固定的人用这个
 
         没配置任何远程主机时一律回退本机——否则用户会卡在一个空的选择面板前。
         """

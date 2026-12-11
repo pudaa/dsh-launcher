@@ -16,8 +16,6 @@ from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRect,
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QIcon, QImage,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
                                QLabel, QMainWindow, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedLayout, QStackedWidget,
@@ -47,15 +45,68 @@ SURFACE_RESET_WINDOW_S = 120
 SURFACE_RESET_LIMIT = 2
 
 
+
 class ViewMixin:
 
     JS_RENDERED = ("(function(){try{var b=document.body;"
                    "return (b&&b.children.length>0&&(b.textContent||'').length>40)"
                    "?'1':'0';}catch(e){return '0';}})()")
 
+    def _wants_inapp_webview(self) -> bool:
+        """这次启动要不要在窗口里建网页视图。
+
+        `start_mode=background`（仅后台启动）走系统浏览器：本地服务照起，但
+        WebEngine 的 profile 与视图一概不建——它们才是壳里内存开销的大头
+        （实测 profile 一项 60~95 MB，视图与页面另算）。
+
+        用户后来点了「重新载入网页」（`restore_webview`）就记为强制，之后
+        重建都按"要窗口内视图"走，不会因为配置还是 background 又被跳过。
+        """
+        if getattr(self, "_webview_forced", False):
+            return True
+        return str(config.get("start_mode") or "local") != "background"
+
+    def _open_in_browser(self, url, manual: bool = False) -> None:
+        """把入口地址交给系统浏览器。
+
+        `manual=True` 来自托盘/双击图标：那是用户的明确动作，不去重、也不改
+        `_browser_opened`。启动时调用（manual=False）在本次运行里只开一次——
+        服务重启（`_swap_service`）也会走到 `_on_ready`，每次弹新标签页是骚扰。
+
+        注意：外部进程**没法**让浏览器聚焦到已经打开的那个标签页（没有这种接口），
+        只能再开一个。所以这里不假装能"切回已有标签"。
+        """
+        if not url:
+            return
+        if not manual and getattr(self, "_browser_opened", False):
+            host_log("仅后台启动：浏览器已打开过，不再重复打开")
+            return
+        ok = bool(QDesktopServices.openUrl(QUrl(url)))
+        if not manual:
+            self._browser_opened = ok
+        host_log("%s：交给系统浏览器（%s）%s"
+                 % ("托盘" if manual else "仅后台启动",
+                    str(url).split("token=")[0], "" if ok else " 打开失败"))
+        if not ok:
+            self._info("没能在系统浏览器里打开。\n\n"
+                       "可以从托盘菜单「重新载入网页」在窗口内查看。")
+            return
+        if self.loading_page is not None:
+            self.stack.setCurrentWidget(self.loading_page)
+        self._set_tip("已在系统浏览器打开")
+        # 加载页的动画在 StackAll 里会一直跑，没有"在启动"这回事了，停掉
+        self._loading_busy(False)
+
     def _ensure_webview(self):
         if self.view is not None:
             return
+        # WebEngine 在这里才导入（2026-12-09）：仅后台启动的会话根本不建网页，
+        # 提前 import 等于替它把 196 MB 的 Qt6WebEngineCore.dll 映射进来。
+        from PySide6.QtWebEngineCore import QWebEngineProfile
+        from PySide6.QtWebEngineWidgets import QWebEngineView
+        from dsh_ui.web.downloads import DownloadManager
+        from dsh_ui.web.page import ShellPage
+        from dsh_ui.web.interceptor import RequestRecorder
         # `DSH_PROFILE_DIR` 只给自测/排查用：让一次冒烟测试不去碰用户正在用的
         # profile 目录。踩过的坑（2026-10-20）：前一个探针进程还留着一个
         # QtWebEngineProcess 握着 profile 的缓存锁，冒烟测试这边就一路报
@@ -98,7 +149,7 @@ class ViewMixin:
             # QtWebEngine 对没人处理的 downloadRequested **静默取消**，而前端
             # `a.download` 的 click 早就同步返回了 —— 不报错、不落盘、什么都不发生。
             # 父对象给 profile：换来源/迁移数据重建 profile 时一起回收，不会残留。
-            self.downloads = dsh_devtools.DownloadManager(
+            self.downloads = DownloadManager(
                 self.profile,
                 choose_path=self._ask_download_path,
                 notify=self._download_notify,
@@ -110,13 +161,13 @@ class ViewMixin:
         # 关闭时干脆不挂，开关打开时再挂（见 _apply_dev_mode）。
         dev_on = bool(config.get("dev_mode"))
         self.recorder.net_enabled = dev_on
-        self.interceptor = dsh_devtools.RequestRecorder(self.recorder, self.profile)
+        self.interceptor = RequestRecorder(self.recorder, self.profile)
         if dev_on:
             self.profile.setUrlRequestInterceptor(self.interceptor)
         self.view = QWebEngineView(self)
         # 页面策略（外链出口 + 控制台采集）在 ShellPage 里，不写在界面方法里：
         # 这样它可以脱离主窗口单独测（见 dsh_devtools.selftest_checks）。
-        self.page = dsh_devtools.ShellPage(
+        self.page = ShellPage(
             self.profile, self.view,
             base_url=lambda: self.handle.url if self.handle else "",
             recorder=self.recorder,
@@ -350,12 +401,17 @@ class ViewMixin:
         # deleteLater 是异步的，本地不跑 DeferredDelete 就量不出内存下降
         QApplication.processEvents()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-        self._set_tip("网页视图已释放，内存已交还系统。\n"
-                      "托盘菜单「重新载入网页」可以随时恢复。")
+        # 界面不写解释性文案（2026-12-11 老大）：释放之后这里就是一张干净的
+        # 入场屏。怎么恢复由托盘菜单自己说，不在页面上教用户点哪儿。
+        self._set_tip("")
         if self.loading_page is not None:
             self.stack.setCurrentWidget(self.loading_page)
         # 停掉加载页的动效：它在 StackAll 里一直可见，动画会白烧定时器
         self._loading_busy(False)
+        # 窗口里已经没有内容了，留在屏幕上是块空板：直接收回托盘。
+        # 之后「显示主窗口」/双击图标会去浏览器（见 _show_main_or_browser）。
+        if self.isVisible():
+            self.hide()
         self._refresh_menu()
         return True
 
@@ -366,6 +422,8 @@ class ViewMixin:
         if self.handle is None:
             self._info("服务还没就绪，稍等一下再试。")
             return False
+        # 用户亲手要了窗口内视图：仅后台启动的配置不该再把页面推给浏览器
+        self._webview_forced = True
         self._loading_busy(True)
         self._set_tip("正在重建网页视图…")
         self._ensure_webview()
@@ -373,11 +431,34 @@ class ViewMixin:
                                        Qt.ConnectionType.UniqueConnection)
         self.view.load(QUrl(self.handle.url))
         host_log("恢复网页视图：%s" % str(self.handle.url).split("token=")[0])
+        # 释放时窗口被收回托盘了，这里要把它叫回来——否则用户点了菜单看不见东西
+        self._show_main()
         self._refresh_menu()
         return True
 
+    def _show_main_or_browser(self) -> None:
+        """托盘「显示主窗口」与双击图标：没有网页可看时改去浏览器。
+
+        为什么这样设计（2026-12-11 老大提）：释放网页内存之后窗口里只剩入场屏，
+        把人送到一块空板前面等于"点了没反应"的另一种形态。此时用户的意图几乎
+        总是"我要看 DSH"，那就把同一个地址交给系统浏览器。
+
+        仍然有网页视图、或服务还没就绪时，照旧显示窗口——那时窗口里确实有东西
+        （或正在加载）。
+        """
+        if self.view is not None or self.handle is None:
+            self._show_main()
+            return
+        self._open_in_browser(self.handle.url, manual=True)
+
     def _toggle_webview_memory(self) -> None:
-        """托盘：按当前状态释放或恢复网页视图。"""
+        """托盘：按当前状态释放或恢复网页视图。
+
+        2026-12-09 回退说明：曾按"点一下等 5 分钟再释放"改过一版——起因是
+        老大以为点了「释放网页内存」并没有真的释放。实测点了就是立刻销毁
+        视图（壳的私有内存当场掉 548→304 MB），于是维持原设计：点了即释放，
+        不给倒计时；想恢复就点「重新载入网页」。
+        """
         if self.view is not None:
             self.release_webview()
         else:

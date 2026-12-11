@@ -1897,3 +1897,179 @@ flags 与硬件加速状态写一行到 `host.log`，方便下回排障不用猜
 - `dsh_devtools.selftest_checks()`：watchdog 限流 + 用尽后升级重建。
 - 探针与截图留在 `build/probe_popup_*.py` / `build/probe-results/`（不随产品发布），
   崩溃分析在 `build/probe-results/crash/report.md`。
+
+## 21. 释放网页内存之后，主进程那 300 MB 是什么（2026-12-09）
+
+### 21.1 现象与判读
+
+托盘点「释放网页内存」后，主进程仍占 300 MB 上下。同一分钟的 `mem.log`：
+
+    壳 390/304 MB ｜ 网页 34/9 MB（1 个进程）｜ node 738/731 MB
+
+「网页」那块只剩一个 9 MB 的进程（GPU），渲染进程已经退出——**这 300 MB 不是网页，
+也不在渲染进程里**，它在主进程 `DSH-Web.exe` 自己身上。
+
+### 21.2 构成（本机实测，v2.6.5 运行时）
+
+对运行中的主进程逐段统计（`VirtualQueryEx` 判提交类型、`QueryWorkingSetEx` 判常驻，
+见 `build/probe_mem_breakdown.py` / `build/probe_mem_ws.py`）：
+
+| 项目 | 内容 | 提交 | 常驻 |
+|---|---|---|---|
+| 私有匿名提交 | Python 堆、Qt 控件树、Chromium 宿主进程（profile、网络栈、缓存索引、IPC 缓冲） | 291 MB | 236 MB |
+| 镜像页 | DLL/EXE 的代码与数据页；其中 `Qt6WebEngineCore.dll` 196 MB | 529 MB | 146 MB（该 DLL 44 MB） |
+| 映射文件 | 缓存等文件映射 | 1359 MB | 10 MB |
+| 口径合计 | 任务管理器看到的两个数 | Private 310 MB | WS 386 MB |
+
+分段对照（三个探针，同一台机器）：
+
+| 阶段 | 私有内存 | 探针 |
+|---|---|---|
+| 裸解释器 | 9 MB | `probe_mem_stages.py` |
+| 导入壳模块（含 WebEngine DLL） | 39~41 MB | `probe_shell_mem.py` |
+| + 真窗口（完全不建 WebEngine 对象） | 44 MB | `probe_shell_only.py` |
+| + 打开控制面板 | 88 MB（面板本身 +44 MB） | `probe_shell_only.py` |
+| + `QWebEngineProfile` | 95~112 MB | `probe_mem_stages.py` |
+| + 视图与页面 | 99~120 MB | 同上 |
+| 销毁视图 / 再销毁 profile | **一分不还** | 同上（stage 6/7） |
+
+结论：
+
+1. 「释放网页内存」回收的是**渲染进程**（那一刻整块 337 MB 私有）。主进程里的
+   Chromium 宿主是高水位，`deleteLater()` 之后操作系统不会拿回去——探针里销毁视图、
+   再销毁 profile，私有内存一个字节都没动，就是这个结论的直接证据。
+2. 300 MB 里能点名的：壳自身约 44 MB、WebEngine profile 与浏览器宿主 60~95 MB、
+   面板打开时 +44 MB、镜像脏页约 19 MB。剩下几十 MB 来自真实 profile（缓存索引、
+   Cookie、Service Worker）和跑过重页面之后宿主的高水位**无法逐项点名**，
+   只能靠"退出壳"归还。
+3. 想压到 100 MB 以下只有两条路：**不在窗口里建网页**（§21.3），或退出壳。
+
+### 21.3 仅后台启动（`start_mode=background`）
+
+启动途径多一个选项：服务照起，就绪后把带令牌的地址交给系统浏览器，窗口里
+**不建 profile、不建视图**（省掉的正是 §21.2 里那 60~95 MB 与整块渲染进程）。
+
+- 入口：面板「运行方式 → 启动时」；也可直接改 settings.json。
+- 启动时那条 80 ms 的 WebEngine 预热也会跳过（`_wants_inapp_webview()`），否则
+  "不建视图"名不副实。
+- **WebEngine 的库本身也不导入**（§21.5）：实测私有 44→39 MB、WS 76→69 MB，
+  另外不再映射 `Qt6WebEngineCore.dll`（196 MB 镜像提交 / 约 44 MB 常驻）。
+- 窗口留着：托盘、面板、状态都在；托盘「重新载入网页」随时把页面收回窗口内，
+  点过之后 `_webview_forced` 置真，本次运行不再被配置推回浏览器。
+- 远程会话不受影响：一律留在窗口里（那条地址是本机隧道端口，别把页面推到别处）。
+- 浏览器只开一次：服务重启也会走 `_on_ready`，不能每次都弹新标签页。
+
+### 21.4 释放仍是立即执行（2026-12-09 回退）
+
+曾按"点完等 5 分钟再拆"改过一版，起因是老大以为点了「释放网页内存」并没有
+真的释放，于是想用延迟换回后悔的余地。实测：**点了就是立刻销毁视图**，
+壳的私有内存当场 548 → 304 MB，`mem.log` 前后两行能直接对上。
+误会解除后维持原设计：点了即释放，不给倒计时；要恢复就点「重新载入网页」
+（重建视图并载回带令牌的地址）。
+
+释放之后的入口（2026-12-11 老大反馈）：
+
+- **页面不写解释性文案**。"网页视图已释放，内存已交还系统 / 托盘菜单「重新载入
+  网页」可以随时恢复"两句已删——界面不教用户点哪儿（规范见 ui-guidelines.md）。
+  入场屏只留图标与名字。
+- **窗口顺手收回托盘**。释放之后窗口里没有任何内容，留在屏幕上是块空板。
+- **托盘「显示主窗口」与双击图标在无视图时改去浏览器**（同一个带令牌地址），
+  菜单文字随之变成「在浏览器打开」；「重新载入网页」会把窗口叫回来。
+- 一个必须讲清的限制：**外部进程没法让浏览器聚焦到已经打开的那个标签页**
+  （没有这种接口），只能再开一个。所以这里不做"已有标签页就切过去"的承诺。
+
+### 21.5 WebEngine 改为按需导入（2026-12-09）
+
+以前每个 `dsh_ui/shell/*.py` 与 `dsh_gui_qt.py` 都在文件头 `import QWebEngineView`，
+其中 7 处根本没用到；`dsh_ui/devtools/__init__.py` 又用 `from dsh_ui.web.* import *`
+把 `ShellPage`（`QWebEnginePage` 子类）与 `RequestRecorder` 拉了进来。于是**任何**
+启动路径都会映射 `Qt6WebEngineCore.dll`，连"仅后台启动"也不例外。
+
+现在的结构：
+
+| 位置 | 变化 |
+|---|---|
+| 7 个 mixin / 入口 | 删掉用不到的 WebEngine 导入 |
+| `shell/view.py` | `QWebEngineProfile`/`QWebEngineView` 在 `_ensure_webview` 里导入 |
+| `web/compat.py` | `QWebEngineScript` 在 `install()` 里导入 |
+| `web/popup.py`（新） | `PopupRepaintGuard`：只用 QtCore/QtWidgets，主窗口构造时要它 |
+| `web/interceptor.py`（新） | `RequestRecorder`：唯一需要 WebEngine 的观测件 |
+| `web/recorder.py` | 只剩纯 Python 的事件缓冲，不再 import 引擎 |
+| `devtools/__init__.py` | 星号导入改成模块级 `__getattr__`（PEP 562）按需解析，对外名字不变 |
+| `dsh_gui_qt.main()` | 显式 `AA_ShareOpenGLContexts`（以前是 `import QtWebEngineWidgets` 顺带设的） |
+
+两点必须记住：
+
+1. **`AA_ShareOpenGLContexts` 必须在 `QApplication` 之前设**。以前靠导入顺序隐式满足，
+   现在导入推迟了，就得显式设；漏了的话页面会白屏或直接 abort。
+2. `dsh_devtools.xxx` 的兼容层不能删：主窗口与四个自测脚本都按属性取名字
+   （`ShellPage`/`DownloadManager`/`Recorder`/`InspectorWindow`…）。
+
+**顺带修掉一个静默 bug**：`RequestRecorder.interceptRequest` 里的 `_resource_type()`
+定义在 `downloads.py`，recorder 模块里根本没有这个名字；调用被外层
+`except Exception: pass` 吞掉，所以开发者模式下的**网络请求一直一条都没记上**。
+搬到 `interceptor.py` 时显式导入，网络记录才真的工作。
+
+### 21.6 红线没有变
+
+自动丢弃视图仍然是**禁止**的（会断掉正在流式输出的回复）。释放只在用户点
+「释放网页内存」时发生，`dsh_devtools.selftest_checks()` 用 AST 钉住了这一点：
+`release_webview` 的调用者只允许是 `_toggle_webview_memory`。
+
+
+## 22. 任务完成提示（2026-12-11）
+
+### 22.1 为什么是"读磁盘"而不是接口
+
+DSH 没有对外的"当前任务"查询接口：Web UI 走内部 Typert Remote + `/api/remote.mux`，
+从壳里逆向它等于把某个 rc 版本的不变量焊死。但 DSH 自己会把会话事件追加写进
+`<DSH_HOME>/sessions/<workspace>/session-<id>/session.v4.jsonl.zstd`，其中的
+`turn/start`、`turn/end`、`job/settled` 足以判断"一轮结束"。
+
+于是做法是**只读旁观**：不写 DSH_HOME、不改 DSH、不需要插件。代价是一次 stat +
+几百字节增量解压；**零写入，所以对 SSD 寿命没有增量**。
+
+### 22.2 模块划分
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 宿主层 | `dsh_host/sessionwatch.py` | 定位会话目录、逐帧解压、seq 去重、产出 `turn_end` 事件 |
+| 界面层 | `dsh_ui/shell/activity.py` | 自适应轮询（2.5s / 8s）、开关与文案、任务栏闪烁 |
+| 界面层 | `dsh_ui/shell/toast.py` | 右下角轻提示：堆叠、悬停暂停、点击聚焦、多屏重排 |
+| 设置 | `dsh_ui/panel/pages.py`「常规 → 提示」 | 4 个开关 + 停留时长 |
+
+界面层只拿到 `{"kind": "turn_end", "reason": ..., "seconds": ...}`，
+不接触任何 DSH 路径/文件名/事件名（硬约束）。
+
+### 22.3 可靠性（每条都有断言）
+
+- **历史不重放**：首次见到会话只读文件头判断 `delegationDepth`，随即把偏移拉到末尾。
+- **半帧不消费**：帧没写完（`eof` 为假）就不前进偏移，下一轮重试。
+- **坏数据不致命**：坏 JSON 行跳过；解压异常收敛成"这轮没读到"，从不外抛。
+- **不重复通知**：事件 `seq` 单调递增，用水位线去重，任何重读都安全。
+- **不扫历史库**：只跟最近 30 分钟内修改的 ≤4 个会话；子代理会话（depth>0）跳过
+  （本机有 487 个历史会话 / 156 MB，全扫是不可接受的）。
+- **缺依赖降级**：没有 `zstandard` 或定位不到 DSH_HOME 时功能静默关闭，不影响启动。
+- **远程会话暂停**：远程在另一台机器上；切回本地时重置基线，不补发暂停期间的旧事件。
+
+实测：空闲 poll 0.41 ms（含强制重扫目录），单次增量解压 0.442 ms，全程零写入。
+
+### 22.4 设置项（settings.json）
+
+`notify_task_done`、`notify_only_unfocused`、`notify_flash_taskbar`、
+`notify_task_jobs`、`notify_show_duration`、`toast_duration_ms`。
+全部即时生效，不需要重启。
+
+### 22.5 已知边界
+
+- 只对**本机** DSH 生效（远程会话不读对方磁盘）。
+- 会话文件是 DSH 的内部格式（当前 `v4`）。升级改格式时表现为"不再提示"，
+  不会崩、不会刷日志——这是刻意的降级方向。
+- 打包必须带 `zstandard`：CI 已显式安装并 `--include-package=zstandard`，
+  同时 `tools/sessionwatch_selftest.py` 会在 CI 里断言它真的在。
+- **提示音（`notify_sound`，默认关）**：`assets/task-end.wav` 取自本机 whale 插件
+  （`dsh-whale-widget/assets/task-end-a.wav`，PCM 16-bit 48kHz，319 KB）。
+  换音色只换这个文件，或把 `notify_sound_file` 指向任意 wav。
+  播放用标准库 `winsound`（异步），不引 QtMultimedia——后者会把 Qt6Multimedia
+  及其后端 DLL 带进 onefile，为了"叮"一声不值得。音色最终选型待定（老大）。
+

@@ -229,6 +229,27 @@ DEFAULTS: dict = {
     "dev_mode": False,
     # 启动时静默检查更新（只检查与提示，安装永远需要手动确认）
     "check_update_on_start": True,
+    # ---- 任务提示（2026-12-11）----
+    #
+    # DSH 没有对外任务接口，但一轮结束会作为会话事件落到磁盘，壳只读跟随它
+    # （见 dsh_host/sessionwatch.py）。默认开：用户切到别的窗口干活时，跑完这轮
+    # 应该有个交代。
+    "notify_task_done": True,
+    #: 只要窗口在前台就不提示——人正看着屏幕，再弹卡是噪音。
+    "notify_only_unfocused": True,
+    #: 同时闪任务栏按钮（窗口被别的程序挡住时更容易注意到）。
+    "notify_flash_taskbar": True,
+    #: 后台作业（run_code 里的 job）结束也提示。默认关：一轮里可能有很多个。
+    "notify_task_jobs": False,
+    #: 提示里是否带"用时 X 分 Y 秒"。
+    "notify_show_duration": True,
+    #: 任务完成时播放提示音。**默认关**：音色还没定（2026-12-11），而且声音
+    #: 属于"用户不主动要就别打扰"的一类。打开后读 assets/sound/done.wav，
+    #: 也可以把 notify_sound_file 指到任意 wav。
+    "notify_sound": False,
+    "notify_sound_file": "",
+    #: 右下角提示的停留时长（毫秒）。用户悬停时会暂停消失。
+    "toast_duration_ms": 6000,
     # 版本库（2026-11-16）：指向 `versions/<版本>` 的绝对路径。
     #
     # 有值且目录里确实有 DSH 时，`candidate_bin_js()` 会优先用它，
@@ -240,9 +261,13 @@ DEFAULTS: dict = {
     # 老大提的场景：有人打开鲸坞只是为了连另一台机器上的 DSH，这时再自动起一份
     # 本地服务就是纯浪费（600 MB 上下）。所以启动时"先起谁"要能选。
     #
-    #   local  —— 起本机（默认，和以前行为一致）
-    #   remote —— 直接连指定的远程主机，本地服务不起
-    #   ask    —— 每次启动弹一次选择面板（使用场景复杂、不固定的人用这个）
+    #   local      —— 起本机（默认，和以前行为一致）
+    #   background —— 起本机，但**不在窗口里建网页**：服务就绪后直接用系统
+    #                 浏览器打开同一个 DSH（2026-12-09 老大要求）。WebEngine 的
+    #                 profile 与视图一概不建，省下它们那部分常驻；
+    #                 托盘「重新载入网页」可以随时把页面收回窗口内。
+    #   remote     —— 直接连指定的远程主机，本地服务不起
+    #   ask        —— 每次启动弹一次选择面板（使用场景复杂、不固定的人用这个）
     "start_mode": "local",
     # `start_mode=remote` 时用哪台主机（存 SshHost.id）。没配主机时这个值无效。
     "start_remote_host": "",

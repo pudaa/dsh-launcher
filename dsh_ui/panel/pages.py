@@ -398,6 +398,41 @@ class GeneralPage(BasePage):
         c2.add(dev_row)
         self.layout_.addWidget(c2)
 
+        # --- 提示（2026-12-11）---
+        # 只读跟随 DSH 的会话日志，在右下角弹一张卡片。开关与时长即时生效。
+        c_notify = Card("提示", self.pal)
+        for name, title, hint in self.NOTIFY_FLAGS:
+            row = ToggleRow(title, hint, self.host.flag(name), self.pal,
+                            lambda on, n=name: self.host.set_flag(n, on))
+            self.toggles[name] = row
+            c_notify.add(row)
+
+        dur_row = QWidget()
+        dl2 = QHBoxLayout(dur_row)
+        dl2.setContentsMargins(16, 4, 16, 10)
+        dl2.setSpacing(8)
+        # 只有一个"6 秒"的按钮看不出在说什么，左侧要有名字
+        dur_lbl = QLabel("提示停留时长")
+        dur_lbl.setStyleSheet(
+            "color: %s; font-family: %s; font-size: 13px;"
+            % (self.pal["text"], FONT))
+        dl2.addWidget(dur_lbl)
+        self.btn_toast_dur = QPushButton()
+        # 与同页其它按钮一致（ghost 在深色卡片上几乎看不见，已用截图核对）
+        self.btn_toast_dur.setObjectName("action")
+        self.btn_toast_dur.setCursor(Qt.CursorShape.PointingHandCursor)
+        arrow = QPixmap.fromImage(
+            icons.render("chevron-right", 12, self.pal["muted"], dpr=2.0).transformed(
+                QTransform().rotate(90), Qt.TransformationMode.SmoothTransformation))
+        self.btn_toast_dur.setIcon(QIcon(arrow))
+        self.btn_toast_dur.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.btn_toast_dur.setMinimumWidth(120)
+        self.btn_toast_dur.clicked.connect(self._open_toast_duration_menu)
+        dl2.addStretch(1)
+        dl2.addWidget(self.btn_toast_dur)
+        c_notify.add(dur_row)
+        self.layout_.addWidget(c_notify)
+
         # --- 数据目录 ---
         c3 = Card(
             "数据目录", self.pal,
@@ -439,12 +474,60 @@ class GeneralPage(BasePage):
         self._usage_worker = None
         self.refresh()
 
+    #: 提示卡的开关：(配置键, 标题, 说明)。说明只讲**效果与代价**，
+    #: 不教用户点哪儿（ui-guidelines：界面不做说明书）。
+    NOTIFY_FLAGS = (
+        ("notify_task_done", "任务完成时提示",
+         "一轮结束时在右下角弹出卡片。"),
+        ("notify_only_unfocused", "只在鲸坞不在前台时提示",
+         "窗口处于前台时不弹卡片，只在任务栏闪烁。"),
+        ("notify_flash_taskbar", "同时闪烁任务栏",
+         "让任务栏按钮闪一下。"),
+        ("notify_task_jobs", "后台作业结束时也提示",
+         "一轮里可能有多个后台作业，提示会更频繁。"),
+        ("notify_sound", "播放提示音",
+         "任务完成时响一声，与卡片同时出现。"),
+    )
+
+    #: 提示停留时长：(显示文字, 毫秒)
+    TOAST_DURATIONS = (("4 秒", 4000), ("6 秒", 6000), ("10 秒", 10000))
+
+    def _refresh_toast_duration(self) -> None:
+        try:
+            cur = int(config.get("toast_duration_ms", 6000) or 6000)
+        except (TypeError, ValueError):
+            cur = 6000
+        label = dict((ms, text) for text, ms in self.TOAST_DURATIONS).get(
+            cur, "%d 秒" % max(1, round(cur / 1000)))
+        self.btn_toast_dur.setText(label + "  ")
+
+    def _open_toast_duration_menu(self) -> None:
+        try:
+            cur = int(config.get("toast_duration_ms", 6000) or 6000)
+        except (TypeError, ValueError):
+            cur = 6000
+        menu = QMenu(self.btn_toast_dur)
+        for text, ms in self.TOAST_DURATIONS:
+            act = menu.addAction(text)
+            act.setCheckable(True)
+            act.setChecked(ms == cur)
+            act.triggered.connect(
+                lambda _=False, value=ms: self._set_toast_duration(value))
+        dsh_theme.apply_menu(menu, self.pal)
+        menu.exec(self.btn_toast_dur.mapToGlobal(
+            self.btn_toast_dur.rect().bottomLeft()))
+
+    def _set_toast_duration(self, ms: int) -> None:
+        config.set(toast_duration_ms=int(ms))
+        self._refresh_toast_duration()
+
     def refresh(self) -> None:
         for name, row in self.toggles.items():
             row.set_checked(self.host.flag(name))
         on = self.host.flag("dev_mode")
         for b in (self.btn_dev, self.btn_log):
             b.setEnabled(on)
+        self._refresh_toast_duration()
         self._refresh_usage()
 
     def _refresh_usage(self) -> None:
@@ -1242,6 +1325,7 @@ class RunModePage(BasePage):
         lay.setSpacing(8)
 
         self._start_modes = [("先起本机", "local"),
+                             ("仅后台启动", "background"),
                              ("直接连远程", "remote"),
                              ("每次询问", "ask")]
         hosts = self.host.remote_hosts() or []
@@ -1276,7 +1360,7 @@ class RunModePage(BasePage):
             act = menu.addAction(label)
             act.setCheckable(True)
             act.setChecked(mode == cur)
-            act.setEnabled(bool(hosts) or mode == "local")
+            act.setEnabled(bool(hosts) or mode in ("local", "background"))
             act.triggered.connect(lambda _=False, m=mode: self._on_start_mode(m))
         dsh_theme.apply_menu(menu, self.pal)
         menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))

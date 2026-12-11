@@ -22,7 +22,6 @@ Chromium 140 没有这个方法，打开 PDF/Word 预览就显示
 """
 from __future__ import annotations
 
-from PySide6.QtWebEngineCore import QWebEngineScript
 
 SCRIPT_NAME = "dsh-chromium-compat"
 
@@ -127,6 +126,9 @@ def install(profile) -> bool:
     except Exception:                                          # noqa: BLE001
         pass
 
+    # 延迟导入：本模块会被主窗口在启动时导入，而 WebEngine 的库要到建视图时
+    # 才该出现（2026-12-09，见 dsh_ui/devtools 的 _LAZY_MODULES）。
+    from PySide6.QtWebEngineCore import QWebEngineScript
     script = QWebEngineScript()
     script.setName(SCRIPT_NAME)
     script.setSourceCode(SHIM_JS)

@@ -16,8 +16,6 @@ from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRect, QStandardPa
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QIcon, QImage,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
                                QLabel, QMainWindow, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedLayout, QStackedWidget,

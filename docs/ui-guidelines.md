@@ -156,6 +156,7 @@ Qt 的 `:focus` 没有这个区分。我们的选择是**一律不画环**，用
 | 控制面板 | `dsh_panel.py` | 自绘圆角 + 固定 880×600；三块色带画在裁剪路径内；**贴角的关闭键要自带同半径圆角**，子控件不会被父级裁剪 |
 | 托盘菜单 | `dsh_theme.Menu` + `apply_menu` | 圆角前提是半透明底；**每次显示都必须清掉 QWindows11Style 装的 QGraphicsDropShadowEffect**，否则它按矩形裁切，在右下露出黑边（见 §11.2） |
 | 提示窗 | `dsh_theme.MessageDialog` | 替代 `QMessageBox`；图标取 Lucide |
+| 右下角轻提示 | `dsh_ui/shell/toast.py`（`ToastHost`） | 无边框 + 透明底 + 自绘圆角卡；右下角堆叠、最多 3 张；悬停暂停消失、点击聚焦主窗口；跟随深浅主题与多屏变化。只在"任务完成/中断"这类**结果**上用，不做操作指引 |
 | 更新说明 | `dsh_theme.NotesView` | QTextBrowser 渲染 markdown / HTML；标题、列表、代码块、链接、表格都按 DSH 令牌；不要退回 QPlainTextEdit |
 | 更新/引导对话框 | `dsh_theme.style_dialog` + `dlgTitle/dlgBody/dlgHint` | 统一字号与按钮形态 |
 | 启动加载页 | `dsh_ui/shell/splash.py` + `dsh_theme.style_loading_page` | 自绘入场屏；动效必须能被 `_loading_busy(False)` 停掉，见 §13 |

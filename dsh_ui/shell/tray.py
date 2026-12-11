@@ -16,8 +16,6 @@ from PySide6.QtCore import (QCoreApplication, QEvent, QPoint, QRect, QStandardPa
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QIcon, QImage,
                            QKeySequence, QPixmap, QShortcut)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
-from PySide6.QtWebEngineCore import QWebEngineProfile
-from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout,
                                QLabel, QMainWindow, QPlainTextEdit, QProgressBar,
                                QPushButton, QStackedLayout, QStackedWidget,
@@ -74,7 +72,10 @@ class TrayMixin:
         self._menu = menu
 
         act_show = QAction("显示主窗口", self)
-        act_show.triggered.connect(self._show_main)
+        # 释放网页内存之后窗口里只剩入场屏：这时"显示主窗口"改去浏览器，
+        # 否则用户双击图标只会得到一块空板（2026-12-11 老大反馈）。
+        act_show.triggered.connect(self._show_main_or_browser)
+        self.act_show = act_show
 
         # 页面白掉 / 卡住时的自救入口。2026-10-20 那次登录白屏证明：
         # 一旦主视图被导航到空白页，没有刷新入口就只能重启整个应用。
@@ -186,7 +187,7 @@ class TrayMixin:
         self.tray.setContextMenu(menu)
         self.tray.setToolTip(f"{APP_TITLE}\n{HOST_NAME} v{HOST_VERSION}")
         self.tray.activated.connect(
-            lambda reason: self._show_main()
+            lambda reason: self._show_main_or_browser()
             if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None)
         self.tray.messageClicked.connect(self._on_tray_message_clicked)
         self.tray.show()
@@ -195,6 +196,10 @@ class TrayMixin:
         """托盘里「网页内存」与「重启后台服务」的文字/可用性随状态变。"""
         released = self.view is None
         self.act_webview_mem.setText("重新载入网页" if released else "释放网页内存")
+        # 文字跟着动作变：释放之后点它就是"去浏览器"，不是"显示一块空窗口"
+        act = getattr(self, "act_show", None)
+        if act is not None:
+            act.setText("在浏览器打开" if released else "显示主窗口")
         self.act_webview_mem.setEnabled(self.handle is not None)
         remote = bool(self.handle is not None
                       and getattr(self.handle, "remote", ""))
