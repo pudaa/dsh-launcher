@@ -75,6 +75,11 @@ class ServiceHandle:
     started_at: float
     proc: subprocess.Popen | None = None
     _read_pos: int = 0
+    #: 本次启动时日志的起始字节偏移。wait_ready 的补读只允许看这个偏移之后的
+    #: 内容：DSH 0.3.0 起会在监听后继续初始化数秒才打印地址，宽限期先到时新地址
+    #: 还没出现；若扫旧日志会把上一次的旧令牌当成新的（2026-12-18 实测首屏 401，
+    #: 只能手动重新载入才恢复）。接管已有服务时为 None，整份日志属于那个实例。
+    _fresh_pos: int | None = None
     #: 本次是**接管**一个已在运行的服务（不是我们刚起的）。
     #: 用来在界面上如实说明"后台本来就有个服务在跑"，而不是假装刚启动。
     attached: bool = False
@@ -798,6 +803,10 @@ def launch(install: DshInstall, port: int, log_path: str, cwd: str | None = None
     fh, log_path = _open_log(wanted_log)
     if log_path != wanted_log:
         host_log("服务日志被占用，改用备用文件：%s" % log_path)
+    # 起始偏移必须在 Popen **之前**取：子进程一启动就可能往同一份追加日志里写，
+    # 事后取大小会把刚写出的首几行（含地址）当成"旧日志"跳过。日志是追加写的，
+    # 这个偏移之后出现的地址行才属于本次实例。
+    spawn_pos = os.path.getsize(log_path) if os.path.exists(log_path) else 0
     try:
         proc = subprocess.Popen(
             args, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
@@ -831,7 +840,7 @@ def launch(install: DshInstall, port: int, log_path: str, cwd: str | None = None
         install=install, pid=proc.pid, host=profile.get("service_host", "127.0.0.1"),
         requested_port=port, port=(port or 0), url="", token="",
         log_path=log_path, started_at=time.time(), proc=proc,
-        _read_pos=os.path.getsize(log_path) if os.path.exists(log_path) else 0,
+        _read_pos=spawn_pos, _fresh_pos=spawn_pos,
     )
 
 
@@ -904,20 +913,28 @@ def wait_ready(handle: ServiceHandle, timeout: float | None = None,
 
 
 def _recover_url_from_log(handle: ServiceHandle, nbytes: int = 65536) -> bool:
-    """从日志**尾部整段**再捞一次地址（按端口匹配，取最后一行）。
+    """在**本次实例写出的**日志里再捞一次地址（按端口匹配，取最后一行）。
 
-    和 `_absorb` 的区别：`_absorb` 只看增量，而 URL 行可能在 `_read_pos`
-    之前就写完了（多实例/快速启动时实测会发生）。这里扫描最后 64 KB，
-    取**最后一条**端口匹配的记录——同一份日志里往往堆着历次启动的地址。
+    和 `_absorb` 的区别：`_absorb` 只看增量，而子进程可能在 `_read_pos` 之前就把
+    地址行写完了（多实例/快速启动时实测会发生），所以这里重读日志。但同一份
+    dsh-web.log 是历次启动追加共用的：由我们新拉的实例只能看 `_fresh_pos` 之后的
+    内容（最多最近 nbytes 字节），否则会把上一次的旧令牌当成新地址。接管已有
+    服务（`_fresh_pos is None`）时才允许看整段尾部。
     """
     try:
         size = os.path.getsize(handle.log_path)
+        fresh = getattr(handle, "_fresh_pos", None)
+        start = size - nbytes if size > nbytes else 0
+        if fresh is not None:
+            if size <= fresh:
+                return False          # 本次实例还一行都没写：旧记录一律不作数
+            start = max(start, fresh)
         with open(handle.log_path, "r", encoding="utf-8", errors="ignore") as f:
-            if size > nbytes:
-                f.seek(size - nbytes)
-            text = f.read()
+            f.seek(start)
+            text = f.read(size - start)
     except OSError:
         return False
+
     best = None
     for pat in handle.install.profile.get("url_regexes", []):
         try:

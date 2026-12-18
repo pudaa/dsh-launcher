@@ -577,6 +577,31 @@ def main_lite() -> int:
         check("端口对不上时不硬塞旧令牌",
               "OLDOLDOLD" not in got2 and "NEWNEWNEW" not in got2, got2)
 
+        # 2026-12-18 线上事故（DSH 0.3.0-rc.2）：DSH 先监听、初始化数秒后才打印
+        # 带令牌地址；wait_ready 的宽限期先到，补读扫了共享旧日志，把上一次的
+        # 旧令牌当成本次地址返回 -> 首屏 401。新拉起的实例只准看 _fresh_pos 之后。
+        from types import SimpleNamespace
+        logf2 = os.path.join(tmp, "shared.log")
+        with open(logf2, "w", encoding="utf-8") as fh:
+            fh.write("dsh web: http://127.0.0.1:3080/?token=STALE_OLD\n")
+        mark = os.path.getsize(logf2)
+        fresh_handle = SimpleNamespace(install=fake_install, port=3080, url="",
+                                       token="", log_path=logf2, _fresh_pos=mark)
+        check("新实例尚未打印地址时不捞取旧令牌",
+              not contract._recover_url_from_log(fresh_handle)
+              and fresh_handle.url == "", fresh_handle.url)
+        with open(logf2, "a", encoding="utf-8") as fh:
+            fh.write("dsh web: http://127.0.0.1:3080/?token=FRESH_NEW\n")
+        ok = contract._recover_url_from_log(fresh_handle)
+        check("新实例只认本次偏移之后打印的地址",
+              ok and "token=FRESH_NEW" in fresh_handle.url, fresh_handle.url)
+        # 接管已有服务（_fresh_pos=None）仍能取最后一条。
+        attach_handle = SimpleNamespace(install=fake_install, port=3080, url="",
+                                        token="", log_path=logf2, _fresh_pos=None)
+        ok = contract._recover_url_from_log(attach_handle)
+        check("接管已有服务仍取日志最后一条地址",
+              ok and "token=FRESH_NEW" in attach_handle.url, attach_handle.url)
+
     print(LINE)
     fp = contract.HomeFingerprint(path=r"C:\fake", files=10, bytes=1000)
     check("自比不误报减少", not fp.lost_against(fp))
