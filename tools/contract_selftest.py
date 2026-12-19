@@ -172,6 +172,221 @@ def install_cache_checks():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def service_fingerprint_checks():
+    """端口指纹与接管决策回归（2026-12-19 更新后多实例事故）。
+
+    线上现象：v2.6.8 自更新时旧实例已把 DSH 服务交出来，新实例却把
+    3080 上的自家 DSH 误判成"端口被别的程序占用"，改用系统随机端口
+    另起了一个服务。旧服务仍握着会话写锁，新窗口里发消息报
+    「当前会话已被占用」，Git/变更请求面板流也随之中断（状态已停止更新）。
+
+    根因是 `probe_http` 只读 4096 字节，而 DSH 0.3 的登录页把
+    `<dsh-device-pairing>` 放在约 4.9 KB 处。这里用本地 HTTP 桩复现
+    真实形状（令牌入口 303 -> 登录页 401，标记在 4096 之后），并走
+    `lifecycle.plan_service` 验证"必须接管、不能回退另起"。
+    """
+    import os
+    import tempfile
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from types import SimpleNamespace
+    from urllib.parse import urlparse
+
+    from dsh_host import lifecycle
+
+    filler = "<!--" + ("padding " * 700) + "-->"
+    auth_page = ("<!doctype html><html><head><title>Connect to this Host</title>"
+                 "</head><body>" + filler
+                 + "<dsh-device-pairing>HARNESS</dsh-device-pairing></body></html>")
+    check("夹具成立：DSH 标记在旧 4096 字节上限之后",
+          auth_page.index("<dsh-device-pairing>") > 4096,
+          "offset=%d" % auth_page.index("<dsh-device-pairing>"))
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path == "/token":
+                self.send_response(303)
+                self.send_header("Location", "/auth")
+                self.send_header("Set-Cookie", "dsh-auth-selftest=1; Path=/")
+                self.end_headers()
+                return
+            if path == "/auth":
+                data = auth_page.encode("utf-8")
+                self.send_response(401)
+            elif path == "/other401":
+                data = b"<html><body>401 Unauthorized - nginx</body></html>"
+                self.send_response(401)
+            else:
+                data = b"hello world"
+                self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        base = "http://127.0.0.1:%d" % port
+        ok, status, body = contract.probe_http(base + "/token", 5)
+        check("令牌 303 跟随到登录页后仍能读到 DSH 标记",
+              ok and status == 401 and "<dsh-device-pairing>" in body,
+              "status=%s body=%d B" % (status, len(body)))
+        check("带令牌地址被认作 DSH", contract.looks_like_dsh(base + "/token?token=abc", 5))
+        check("裸登录页被认作 DSH", contract.looks_like_dsh(base + "/auth", 5))
+        check("普通 401 不误认作 DSH", not contract.looks_like_dsh(base + "/other401", 5))
+        check("普通 200 不误认作 DSH", not contract.looks_like_dsh(base + "/other", 5))
+
+        fake_install = SimpleNamespace(profile={
+            "service_host": "127.0.0.1",
+            "url_regexes": [r"http://127\.0\.0\.1:\d+/[^\s]*"],
+            "log_url_regexes": [],
+            "log_token_regexes": [],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            logf = os.path.join(tmp, "dsh-web.log")
+            with open(logf, "w", encoding="utf-8") as fh:
+                fh.write("dsh web: %s/token?token=abc\n" % base)
+            got = lifecycle.plan_service(fake_install, port, True, logf)
+            check("自家 DSH 占着端口时 plan_service 选择接管",
+                  got == ("attach", port), str(got))
+
+            with open(logf, "w", encoding="utf-8") as fh:
+                fh.write("dsh web: %s/other401\n" % base)
+            got2 = lifecycle.plan_service(fake_install, port, True, logf)
+            check("非 DSH 占着端口且允许回退时仍另起随机端口",
+                  got2 == ("launch", 0), str(got2))
+            raised = False
+            try:
+                lifecycle.plan_service(fake_install, port, False, logf)
+            except contract.DshError:
+                raised = True
+            check("不允许回退时非 DSH 占用仍明确报错", raised)
+
+        # 2026-12-19 同事故：pids_listening_on 把状态列当 PID，fallback 永远空；
+        # attach_handle 在 state 被别的端口服务覆盖后丢失 PID。
+        sample = "\n".join([
+            "  TCP    127.0.0.1:3080         0.0.0.0:0              LISTENING       4216",
+            "  TCP    127.0.0.1:3080         127.0.0.1:50000        ESTABLISHED     9999",
+            "  TCP    127.0.0.1:3080         127.0.0.1:50001        TIME_WAIT       0",
+            "  TCP    127.0.0.1:7593         0.0.0.0:0              LISTENING       34620",
+            "  UDP    0.0.0.0:3080           *:*                                    7777",
+        ])
+        orig_capture = contract.run_capture
+        orig_load, orig_pids, orig_recover = (
+            contract.load_state, contract.pids_listening_on, contract.recover_url)
+        try:
+            contract.run_capture = lambda *a, **k: (0, sample, "")
+            check("netstat 监听端口反查 PID 取最后一列并排除非监听连接",
+                  contract.pids_listening_on(3080) == [4216]
+                  and contract.pids_listening_on(7593) == [34620],
+                  "%s / %s" % (contract.pids_listening_on(3080),
+                               contract.pids_listening_on(7593)))
+            contract.load_state = lambda: {"pid": 34620, "port": 7593}
+            contract.pids_listening_on = lambda port: [4216] if port == 3080 else []
+            contract.recover_url = lambda inst, port, logf: "http://127.0.0.1:%d/?token=T" % port
+            h = lifecycle.attach_handle(fake_install, 3080, "unused.log")
+            check("attach_handle 在 state 端口不符时按监听 PID 补全并标记 attached",
+                  h.pid == 4216 and h.port == 3080 and h.token == "T"
+                  and h.attached is True,
+                  "pid=%s port=%s attached=%s" % (h.pid, h.port, h.attached))
+        finally:
+            contract.run_capture = orig_capture
+            contract.load_state, contract.pids_listening_on, contract.recover_url = (
+                orig_load, orig_pids, orig_recover)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def github_token_checks():
+    """GitHub 只读 Token：纯头构造 + 两条 API 调用链都真的带上，且不泄漏到页面。"""
+    from unittest import mock
+
+    from dsh_host import github, selfupdate as su, updater
+
+    check("normalize_token 去除首尾空白", github.normalize_token("  ghp_abc  ") == "ghp_abc")
+    check("空串表示匿名",
+          github.normalize_token("") == "" and github.normalize_token(None) == "")
+    check("含空白或非 ASCII 的令牌视为无效",
+          github.normalize_token("ghp_a b") == ""
+          and github.normalize_token("令牌") == "")
+
+    h = github.auth_headers("https://api.github.com/repos/pudaa/dsh-launcher/releases/latest",
+                            {"Accept": "application/vnd.github+json"},
+                            token_value="  ghp_readonly  ")
+    check("只读 Token 以 Bearer 发送给 api.github.com",
+          h.get("Authorization") == "Bearer ghp_readonly", str(h))
+
+    h2 = github.auth_headers("https://github.com/pudaa/dsh-launcher/releases/latest",
+                             {"User-Agent": "x"}, token_value="ghp_readonly")
+    check("github.com 网页不携带 Token", "Authorization" not in h2)
+    h3 = github.auth_headers("https://api.github.com.evil.example/x",
+                             token_value="ghp_readonly")
+    check("相似域名不携带 Token", "Authorization" not in h3)
+    h4 = github.auth_headers("https://api.github.com/x",
+                             {"Authorization": "Bearer explicit"},
+                             token_value="ghp_readonly")
+    check("不覆盖调用方显式 Authorization",
+          h4["Authorization"] == "Bearer explicit", h4.get("Authorization", ""))
+    check("无 Token 时不加 Authorization",
+          "Authorization" not in github.auth_headers("https://api.github.com/x",
+                                                      token_value=""))
+
+    seen = []
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, *args):
+            return b'{"ok":true,"tag_name":"v1"}'
+        def geturl(self):
+            return getattr(self, "_url", "https://github.com/pudaa/dsh-launcher/releases/latest")
+
+    def fake_urlopen(req, *args, **kwargs):
+        seen.append(req)
+        return _Resp()
+
+    with mock.patch.object(github, "current_token", return_value="ghp_selftest"):
+        with mock.patch.object(su.urllib.request, "urlopen", side_effect=fake_urlopen):
+            su._http_json("https://api.github.com/repos/pudaa/dsh-launcher/releases/latest",
+                          timeout=1)
+            got = seen[-1].get_header("Authorization") if seen else None
+            check("selfupdate 的 API 检查携带 Bearer Token",
+                  got == "Bearer ghp_selftest", str(got))
+        seen.clear()
+        with mock.patch.object(updater.urllib.request, "urlopen", side_effect=fake_urlopen):
+            updater._http_json(
+                "https://api.github.com/repos/deepseek-ai/deepseek-harness/releases/tags/dsh-v1",
+                timeout=1)
+            got = seen[-1].get_header("Authorization") if seen else None
+            check("updater 的 Release 说明请求携带 Bearer Token",
+                  got == "Bearer ghp_selftest", str(got))
+        seen.clear()
+        with mock.patch.object(su.urllib.request, "urlopen", side_effect=fake_urlopen):
+            su._http_read("https://github.com/pudaa/dsh-launcher/releases/latest", timeout=1)
+            got = seen[-1].get_header("Authorization") if seen else None
+            check("自更新网页兜底请求不携带 Token", got is None, str(got))
+        seen.clear()
+        with mock.patch.object(su.urllib.request, "urlopen", side_effect=fake_urlopen):
+            su._request("https://github.com/pudaa/dsh-launcher/releases/download/v1/DSH-Web.exe")
+            got = seen[-1].get_header("Authorization") if seen else None
+            check("Release 资产下载请求不携带 Token", got is None, str(got))
+
+
 def main() -> int:
     if LITE:
         return main_lite()
@@ -229,6 +444,14 @@ def main() -> int:
     print(LINE)
     print("[3b] 安装缓存与版本复验快路径")
     install_cache_checks()
+
+    print(LINE)
+    print("[3c] 端口指纹与接管决策（DSH 0.3 登录页 4.9 KB 标记）")
+    service_fingerprint_checks()
+
+    print(LINE)
+    print("[3d] GitHub 只读 Token（只发给 api.github.com）")
+    github_token_checks()
 
     print(LINE)
     print("[4] 启动 / 就绪 / URL 发现（--port 0 系统分配）")
@@ -783,6 +1006,14 @@ def main_lite() -> int:
     print("[L1] 版本库（多版本共存 + 指针切换）")
     from dsh_host import versions as _versions
     failures.extend(_versions.selftest_checks())
+
+    print(LINE)
+    print("[L2b] 端口指纹与接管决策（DSH 0.3 登录页 4.9 KB 标记）")
+    service_fingerprint_checks()
+
+    print(LINE)
+    print("[L2c] GitHub 只读 Token（只发给 api.github.com）")
+    github_token_checks()
 
     print(LINE)
     print("[L0] 退出即回收（Job Object：崩溃/强杀不留孤儿服务）")

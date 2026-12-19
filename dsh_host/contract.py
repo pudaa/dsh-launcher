@@ -142,19 +142,27 @@ def tcp_open(host: str, port: int, timeout: float = 1.0) -> bool:
 
 
 def pids_listening_on(port: int) -> list[int]:
-    """查监听指定端口的 PID。按列位置解析 netstat，不依赖状态词的本地化文案。"""
+    """查监听指定端口的 PID。
+
+    2026-12-19 修：Windows 的 `netstat -ano -p TCP` 行有 5 列
+    （Proto / Local / Foreign / State / PID），旧代码把第 4 列 `parts[3]`
+    （状态词）当成 PID，`isdigit()` 永远不成立 → 这个"端口反查兜底"
+    实际一直返回空列表。现在取最后一列 PID，并且只认对外端口为 0 的
+    监听套接字（`0.0.0.0:0` / `[::]:0`），不依赖状态词的本地化文案；
+    同端口的 ESTABLISHED / TIME_WAIT 行不会被误算进来。
+    """
     rc, out, _ = run_capture(["netstat", "-ano", "-p", "TCP"], timeout=25)
     if rc != 0:
         return []
     pids: list[int] = []
     for line in out.splitlines():
         parts = line.split()
-        if len(parts) < 4:
+        if len(parts) < 5 or parts[0].upper() != "TCP":
             continue
-        local, _, pid = parts[1], parts[2], parts[3]
-        if not local.endswith(f":{port}"):
+        local, foreign, pid = parts[1], parts[2], parts[-1]
+        if not local.endswith(f":{port}") or not pid.isdigit():
             continue
-        if not pid.isdigit():
+        if not (foreign.endswith(":0") or "LISTENING" in line.upper()):
             continue
         if int(pid) not in pids:
             pids.append(int(pid))
@@ -1009,20 +1017,33 @@ def recover_url(install: DshInstall, port: int, log_path: str) -> str:
 
 # ------------------------------------------------------------------ 停止
 
+#: HTTP 指纹最多读这么多响应体。2026-12-19 实测 DSH 0.3 的登录页
+#: 把 `<dsh-device-pairing>` 放在约 4.9 KB 处；原来的 4096 字节上限
+#: 读不到任何 DSH 标记（见 `looks_like_dsh` 的说明）。
+PROBE_BODY_BYTES = 64 * 1024
+
+
 def probe_http(url: str, timeout: float = 4.0) -> tuple[bool, int, str]:
     """轻量 HTTP 探针：返回 (是否得到响应, 状态码, 响应体片段)。
 
     用途是区分"端口被自家 DSH 占着"和"端口被别的程序占着"——
     只靠 TCP 连通性分不出来，而这两种情况的处置完全不同。
+
+    2026-12-19 修：原来只读前 4096 字节。DSH 0.3 把登录页做大了，
+    带令牌地址 303 跳转到登录页后的关键标记 `<dsh-device-pairing>`
+    落在约 4920 字节之后，结果 `looks_like_dsh` 对活着的自家服务
+    也返回 False。更新重启的新实例于是放弃接管、另起一个 DSH，
+    旧进程继续握着会话写锁——界面报"当前会话已被占用"、环境面板
+    "状态已停止更新"。现在读 64 KB，并且新增了回归夹具。
     """
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "dsh-desktop"})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = r.read(4096).decode("utf-8", "ignore")
+            body = r.read(PROBE_BODY_BYTES).decode("utf-8", "ignore")
             return True, getattr(r, "status", 200), body
     except urllib.error.HTTPError as e:
         try:
-            body = e.read(4096).decode("utf-8", "ignore")
+            body = e.read(PROBE_BODY_BYTES).decode("utf-8", "ignore")
         except Exception:
             body = ""
         return True, e.code, body
@@ -1031,6 +1052,14 @@ def probe_http(url: str, timeout: float = 4.0) -> tuple[bool, int, str]:
 
 
 def looks_like_dsh(url: str, timeout: float = 4.0) -> bool:
+    """端口上是不是 DSH：看 HTTP 响应里有没有 DSH 标记或令牌跳转。
+
+    判据必须对**裸地址、带令牌地址、带过期令牌地址**都成立——`plan_service`
+    是在`recover_url` 的结果上探测的，而 DSH 0.3 对令牌入口回 303 跳回登录页
+    （没有浏览器 cookie jar 时 urllib 跟随后拿到的是 401 登录页）。
+    登录页里的 `<dsh-device-pairing>` 在 4.9 KB 之后，所以 `probe_http`
+    的读取上限必须大于 4096（2026-12-19 线上：更新后新实例误判、另起服务）。
+    """
     ok, status, body = probe_http(url, timeout)
     if not ok:
         return False

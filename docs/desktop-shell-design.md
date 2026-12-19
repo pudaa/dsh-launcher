@@ -82,7 +82,11 @@ L0  dsh_host/contract.py   契约层   唯一允许知道 DSH 内部结构的地
 | 裸 `/` | `401` |
 | 错误令牌 | `401` |
 
-顺带说明：`looks_like_dsh()` 的判据是响应体含 `dsh`，因此 401 与 303 两种响应都能识别为自家服务。
+**2026-12-19 更正**：`looks_like_dsh()` 走 `urllib`，带令牌请求的 303 会被自动跟随到登录页
+（无 cookie → 401），最终看到的是 401 响应体。DSH 0.3 的登录页把 `<dsh-device-pairing>` 放在约 4.9 KB 处，
+而 `probe_http()` 原来只读 4096 字节，导致活着并正常响应的 DSH 也被判为"不像 DSH"——更新重启的
+新实例因此另起服务。现在读取上限改为 64 KB；回归断言见 `contract_selftest.py::service_fingerprint_checks`。
+详见 §23。
 
 
 ---
@@ -297,6 +301,14 @@ bat 等待 PID 消失 → `move` 备份旧版 → `move` 放入新版 → 重启
 > 注：这只解决"查询"。GitHub Release 下载走 `github.com` →
 > `release-assets.githubusercontent.com`，与 API 配额无关；实测 120MB 资产
 > 可正常 HEAD 到 Content-Length。
+
+**可选 GitHub 只读 Token（2026-12-19 加）**：控制面板「常规 → GitHub 访问」可以填一个只读 Token
+（`settings.json` 的 `github_token`，默认空 = 匿名）。`dsh_host/github.py` 只对
+`https://api.github.com/...` 的请求加 `Authorization: Bearer <token>`，把匿名 60 次/小时/IP
+提升到该账号配额；`github.com` 页面、Release 资产下载、重定向后的 CDN 与其它域名一律不带，
+避免把凭据带出 GitHub API。Token 不写日志、不拼 URL；保存后下一次检查立即生效，无需重启。
+桌面壳更新检查（`selfupdate`）与 DSH 更新说明（`updater.fetch_release_notes`）共用这个头。
+「生成只读令牌」打开 GitHub 新建经典 PAT 页面且不带任何 scope（只能读公开数据）。
 
 更新说明的格式：API 的 `body` 是 markdown，Atom fallback 的 `content` 是 HTML。
 界面统一交给 `dsh_theme.NotesView`（QTextBrowser）渲染，实现细节与 Qt 坑
@@ -2084,3 +2096,60 @@ DSH 没有对外的"当前任务"查询接口：Web UI 走内部 Typert Remote +
   播放用标准库 `winsound`（异步），不引 QtMultimedia——后者会把 Qt6Multimedia
   及其后端 DLL 带进 onefile，为了"叮"一声不值得。音色最终选型待定（老大）。
 
+
+
+## 23. 更新后另起服务导致会话被占用（2026-12-19）
+
+**症状**：v2.6.8 自更新时（旧会话仍在运行），新窗口加载后无法发送消息/粘贴图片，弹
+「当前会话已被占用，可能是其他正在运行的 DSH 导致的……」；右侧环境面板同时显示
+「状态已停止更新：Git 与变更请求信息可能已过时」。用户误以为图片上传被拦截。
+
+**证据**：更新前服务 pid 4216 监听 3080（v2.6.7 启动，16:42）；v2.6.8 新实例重启后
+日志写「端口被占用，改用系统分配的端口启动…」，在 10237 另起 pid 29264；之后用户退出
+（停掉 29264），重新打开又在 7593 起了 pid 34620。netstat 显示 3080 与 7593 同时
+LISTENING；`service.json` 只记录后起的 34620/7593，旧 4216 成了作业对象之外的孤儿。
+
+**根因**：§3.2 的 `probe_http()` 只读 4096 字节。DSH 0.3 的登录页在 4.9 KB 处才有
+`<dsh-device-pairing>`，因此带令牌地址被 303 重定向到登录页（无 cookie → 401）后，
+`looks_like_dsh()` 返回 False。`lifecycle.plan_service()` 于是把自家旧服务当成
+"其它程序占用端口"，`allow_fallback=True` 时回退到随机端口另起一个 DSH。
+
+**为什么两个界面症状同源**：
+
+- 旧服务 4216 仍持有该会话的跨进程写锁（Windows 命名信号量）；新服务 34620 打开会话时
+  拿到 `session/writer-held`。前端 InputBar 对这个错误码显示「当前会话已被占用……」。
+- 环境面板的 forge Session 流（`forgePanel.follow`）要先 `sessions.retain` 打开 Session
+  并 `await reference.ready`；Session 没能打开时流立即结束，`ConnectionRow` 就显示
+  「状态已停止更新：Git 与变更请求信息可能已过时」。点「重试」只重开流，解除不了跨进程写锁。
+- **不是图片上传被拦截**：`dsh_ui/web/interceptor.py` 的 `RequestRecorder` 只把请求抄进
+  环形缓冲，从不取消/改写请求；启动参数里也没有上传大小限制。旧 DSH 服务上的网页端
+  （3080）能正常发图，正是因为它是持有写锁的那个实例。
+- 更新前有会话在运行本来没问题（旧服务就是交给新实例接管的）；真正的条件是**新实例必须
+  能识别并 attach 到旧服务**。
+
+**修复与回归**：
+
+- `probe_http()` 的读取上限提高到 `PROBE_BODY_BYTES = 64 KB`（覆盖登录页 CSS 和标记）。
+- `contract_selftest.py::service_fingerprint_checks()` 起本地 HTTP 桩复现 303→401 登录页
+  （`<dsh-device-pairing>` 放在 5682 字节处，旧上限 4096 必然读不到），断言：
+  `looks_like_dsh()` 对带令牌地址/裸登录页为 True，对普通 401/200 为 False；
+  `lifecycle.plan_service()` 对自家服务返回 `("attach", port)`，对非 DSH 占用且允许回退时
+  返回 `("launch", 0)`，不允许回退时抛 `DshError`。
+- 修复后自更新重启的新实例会直接接管 3080 上的旧服务（包括正在跑会话的实例），不会再起第二个 DSH。
+
+**同源发现并顺手修复的两个兜底缺陷**：
+
+- `contract.pids_listening_on()` 原来把 `netstat -ano -p TCP` 行的第 4 列
+  `parts[3]`（状态词 LISTENING 等）当成 PID，`isdigit()` 永远不成立，所以
+  "按端口反查 PID"这个兜底一直返回空列表。现在取最后一列 PID，并要求对端端口为 0
+  （监听态）以排除同端口的 ESTABLISHED / TIME_WAIT 行。
+- `lifecycle.attach_handle()` 以前只从 `service.json` 取 PID；事故里 `service.json`
+  已被后起的随机端口服务覆盖，接管 3080 得到的 pid=0，退出时按端口反查又因上一条
+  失效。现在优先取实际监听该端口的 PID，取不到唯一值才退回 state 里端口一致的记录；
+  并显式标记 `attached=True`。`StartupWorker` 接管成功后将真实 handle 写回
+  `service.json`。回归断言在 `service_fingerprint_checks()` 里（伪 netstat 样本
+  + 失配 state 下 attach_handle 补 PID）。
+
+**已遇到双实例的现场处置**：先退出当前桌面鲸坞（它只停自己拉起的那个服务），结束残留的
+旧 DSH 服务进程后重新打开新版鲸坞；会话记录都在磁盘上，不会丢。如果旧服务正好承载着
+当前对话，这一步会断开网页端连接，需等重启完成后再回到会话。

@@ -43,6 +43,7 @@ DSH 官方只提供 CLI。要使用 Web UI，需要自行在终端执行 `dsh we
 | 开发者模式 | 打开 Chromium 自带的开发者工具（Elements / Console / Network / Sources），关窗即释放；另有终端页，可查看打包后的进程输出 |
 | 配色跟随 | 明暗两套配色取自 DSH 官方前端的语义令牌，跟随界面主题切换 |
 | 鲸坞更新 | 从 GitHub Release 拉取新版本，自动替换并重启 |
+| GitHub 令牌 | 「常规」页可填只读 GitHub Token，提高更新检查的 GitHub API 配额；留空则匿名访问 |
 | 应用内反馈 | 操作结果均呈现在窗口内，不依赖系统通知 |
 
 ### 托盘菜单
@@ -223,6 +224,7 @@ GitHub Actions 会运行自测、构建 exe、创建 Release。工作流校验 t
 | `dsh_host/compat.py` | L1 版本适配表。按 `major.minor.patch` 代数比较（DSH 所有 release 都是预发布，严格 semver 序会匹配不到） |
 | `dsh_host/updater.py` | L2 DSH 更新事务。停服 → 取指纹 → 安装 → 校验 → 比对指纹 → 重启，失败自动回滚 |
 | `dsh_host/selfupdate.py` | L2 鲸坞自更新。从 GitHub Release 下载、校验、生成替换脚本 |
+| `dsh_host/github.py` | GitHub API 的可选举证头：只把只读 Token 发给 `api.github.com`，不写日志 |
 | `dsh_host/provision.py` | L2 首次运行环境供给。winget 装 Node、私有 prefix 装 DSH |
 | `dsh_host/remote.py` | 远程 DSH。经系统 OpenSSH 把远端 loopback 端口转发到本机 |
 | `dsh_host/storage.py` | 数据目录的占用统计、迁移、清理 |

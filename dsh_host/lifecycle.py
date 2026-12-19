@@ -43,14 +43,32 @@ def plan_service(inst: contract.DshInstall, requested: int, allow_fallback: bool
     )
 
 def attach_handle(inst: contract.DshInstall, port: int, logf: str) -> ServiceHandle:
-    """为已在运行的服务构造句柄。PID 取自我们自己的状态文件——不猜。"""
+    """为已在运行的服务构造句柄。
+
+    PID 优先取实际监听该端口的进程（`pids_listening_on`）；只有它给不出
+    唯一结果时才退回 `service.json` 里端口一致的旧记录。2026-12-19 线上：
+    多实例时 `service.json` 已被后来的随机端口服务覆盖，旧 3080 服务的 PID
+    丢失；不能只信状态文件，否则接管道后退出无法停掉它。
+    接管的句柄显式标记 `attached=True`，界面据此如实提示"接管已有服务"。
+    """
     host = inst.profile.get("service_host", "127.0.0.1")
     state = contract.load_state() or {}
-    pid = int(state.get("pid") or 0) if int(state.get("port") or 0) == port else 0
+    try:
+        state_pid = int(state.get("pid") or 0)
+        state_port = int(state.get("port") or 0)
+    except (TypeError, ValueError):
+        state_pid, state_port = 0, 0
+    listening = contract.pids_listening_on(port)
+    if len(listening) == 1:
+        pid = listening[0]
+    elif state_port == port and state_pid and (not listening or state_pid in listening):
+        pid = state_pid
+    else:
+        pid = 0
     url = contract.recover_url(inst, port, logf)
     token = ""
     if "token=" in url:
         token = url.split("token=", 1)[1]
     return ServiceHandle(install=inst, pid=pid, host=host, requested_port=port,
                          port=port, url=url, token=token, log_path=logf,
-                         started_at=time.time(), proc=None)
+                         started_at=time.time(), proc=None, attached=True)

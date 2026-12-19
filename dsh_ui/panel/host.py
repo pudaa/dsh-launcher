@@ -38,7 +38,8 @@ class PanelHost:
                  flag=None, set_flag=None, action=None, data_dir=None,
                  usage=None, remote_hosts=None, remote_save=None,
                  remote_connect=None, remote_disconnect=None,
-                 remote_state=None, net: bool = True):
+                 remote_state=None, net: bool = True,
+                 github_token=None, set_github_token=None):
         self._install = install
         self._handle = handle
         self._release = host_release
@@ -67,6 +68,12 @@ class PanelHost:
         #: 面板是否允许自己联网、起子进程（版本页拉 registry / 算插件适配）。
         #: 自测关掉它：静态检查不该依赖网络，也不该等 npm。
         self.net = bool(net)
+        #: 只读 GitHub Token（GitHub API 更新检查用）。默认读写 config；
+        #: 自测注入假的，避免碰用户真实配置。
+        self.github_token = github_token or (
+            lambda: str(config.get("github_token", "") or ""))
+        self.set_github_token = set_github_token or (
+            lambda token: config.set(github_token=str(token or "")))
 
     def install(self):
         return self._install() if callable(self._install) else self._install

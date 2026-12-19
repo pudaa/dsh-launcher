@@ -85,7 +85,12 @@ class StartupWorker(QThread):
             mode, port = lifecycle.plan_service(inst, self.requested_port,
                                       self.allow_fallback, self.logf)
             if mode == "attach":
-                self.ready.emit(lifecycle.attach_handle(inst, port, self.logf))
+                handle = lifecycle.attach_handle(inst, port, self.logf)
+                # 接管的也是当前真实服务：把状态落回 service.json。
+                # 2026-12-19 事故里 state 被另起的随机端口服务覆盖，旧 3080 的 PID/端口
+                # 因此丢失；attach 时写回能修好它，也让下次启动/退出有据可查。
+                contract.save_state(handle)
+                self.ready.emit(handle)
                 return
 
             self.progress.emit("正在启动 DSH 服务…" if port else

@@ -49,7 +49,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
-from . import config
+from . import config, github
 from .version import (HOST_ASSET_NAME, HOST_REPO, HOST_VERSION, is_newer,
                       is_prerelease)
 
@@ -176,10 +176,12 @@ def _http_json(url: str, timeout: float = 20) -> dict | None:
     """
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
         try:
-            req = urllib.request.Request(url, headers={
+            # 可选只读 Token 只会在 api.github.com 请求上加 Authorization；
+            # 匿名 60 次/小时 → 按账号配额，公开仓库不需要任何 scope。
+            req = urllib.request.Request(url, headers=github.auth_headers(url, {
                 "Accept": "application/vnd.github+json",
                 "User-Agent": UA,
-            })
+            }))
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except (urllib.error.URLError, OSError, ValueError):
@@ -198,7 +200,8 @@ def _http_read(url: str, timeout: float = 20) -> tuple[str, bytes] | None:
     """
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            req = urllib.request.Request(url, headers=github.auth_headers(
+                url, {"User-Agent": UA}))
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
                 return r.geturl(), r.read()
         except (urllib.error.URLError, OSError, ValueError):
@@ -509,7 +512,9 @@ def _request(url: str, extra: dict | None = None) -> urllib.request.Request:
     headers = {"User-Agent": UA}
     if extra:
         headers.update(extra)
-    return urllib.request.Request(url, headers=headers)
+    # 资产下载地址在 github.com 而非 api.github.com，不会带出 Token；
+    # 仅当将来走到 GitHub API 地址时才自动加 Authorization。
+    return urllib.request.Request(url, headers=github.auth_headers(url, headers))
 
 
 class _Progress:

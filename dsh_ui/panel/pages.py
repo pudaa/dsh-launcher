@@ -28,8 +28,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFrame, QMenu,
                                QVBoxLayout, QWidget)
 
 from dsh_ui import icons
-from dsh_host import (compat, config, contract, dwm, netenv, procmem, provision,
-                      remote, storage, updater)
+from dsh_host import (compat, config, contract, dwm, github, netenv, procmem,
+                      provision, remote, storage, updater)
 from dsh_host.logutil import host_log
 from dsh_host.version import HOST_NAME, HOST_REPO, HOST_VERSION
 
@@ -358,6 +358,46 @@ class GeneralPage(BasePage):
         row.addStretch(1)
         self.layout_.addWidget(holder)
 
+        # --- GitHub 访问（2026-12-19）：可选只读 Token，抬 GitHub API 匿名限额 ---
+        c_gh = Card(
+            "GitHub 访问", self.pal,
+            help_text="只读令牌用于查询 GitHub 更新信息。匿名请求每小时 60 次；"
+                      "填写后按你的账号配额计算。令牌只会发送给 api.github.com，"
+                      "留空即匿名访问。")
+        tok_row = QWidget()
+        tr = QHBoxLayout(tok_row)
+        tr.setContentsMargins(16, 4, 16, 4)
+        tr.setSpacing(8)
+        self.ed_token = QLineEdit()
+        self.ed_token.setObjectName("tokenInput")
+        self.ed_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.ed_token.setMinimumHeight(32)
+        self.ed_token.setAccessibleName("GitHub 只读令牌")
+        self.ed_token.returnPressed.connect(self._save_github_token)
+        self.btn_token_save = QPushButton("保存")
+        self.btn_token_save.setObjectName("action")
+        self.btn_token_save.clicked.connect(self._save_github_token)
+        self.btn_token_clear = QPushButton("清除")
+        self.btn_token_clear.setObjectName("action")
+        self.btn_token_clear.clicked.connect(self._clear_github_token)
+        self.btn_token_create = QPushButton("生成只读令牌")
+        self.btn_token_create.setObjectName("action")
+        self.btn_token_create.setToolTip("在 GitHub 生成不带任何 scope 的只读令牌")
+        self.btn_token_create.clicked.connect(self._open_github_token_page)
+        tr.addWidget(self.ed_token, 1)
+        for b in (self.btn_token_save, self.btn_token_clear,
+                  self.btn_token_create):
+            tr.addWidget(b)
+        c_gh.add(tok_row)
+        self.lbl_token_status = QLabel("")
+        self.lbl_token_status.setObjectName("tokenStatus")
+        self.lbl_token_status.setContentsMargins(16, 0, 16, 8)
+        self.lbl_token_status.setWordWrap(True)
+        c_gh.add(self.lbl_token_status)
+        self.layout_.addWidget(c_gh)
+        self.ed_token.setText(github.normalize_token(self.host.github_token()))
+        self._refresh_github_token()
+
         # --- 开发者 ---
         c2 = Card("开发者", self.pal)
         self.toggles["dev_mode"] = ToggleRow(
@@ -520,6 +560,47 @@ class GeneralPage(BasePage):
     def _set_toast_duration(self, ms: int) -> None:
         config.set(toast_duration_ms=int(ms))
         self._refresh_toast_duration()
+
+    # ---- GitHub 只读令牌（2026-12-19）----
+    #: 生成经典 PAT 的页面：不带任何 scope = 只能读公开数据，正好够更新检查。
+    GITHUB_TOKEN_URL = ("https://github.com/settings/tokens/new"
+                        "?description=DSH-Web%20update&scopes=")
+
+    def _refresh_github_token(self, status: str = "") -> None:
+        token = github.normalize_token(self.host.github_token())
+        if status:
+            self.lbl_token_status.setText(status)
+        elif token:
+            self.lbl_token_status.setText("已设置 · 更新请求使用只读令牌")
+        else:
+            self.lbl_token_status.setText("未设置 · 匿名访问（每小时 60 次）")
+        self.btn_token_clear.setEnabled(bool(token))
+
+    def _save_github_token(self) -> None:
+        raw = self.ed_token.text()
+        token = github.normalize_token(raw)
+        if raw.strip() and not token:
+            self._refresh_github_token("令牌无效：只能包含可见 ASCII 字符，不能有空白")
+            return
+        try:
+            self.host.set_github_token(token)
+        except Exception as e:                               # noqa: BLE001
+            self._refresh_github_token("保存失败：%s" % e)
+            return
+        self.ed_token.setText(token)
+        self._refresh_github_token("已保存" if token else "已清除 · 匿名访问")
+
+    def _clear_github_token(self) -> None:
+        try:
+            self.host.set_github_token("")
+        except Exception as e:                               # noqa: BLE001
+            self._refresh_github_token("清除失败：%s" % e)
+            return
+        self.ed_token.clear()
+        self._refresh_github_token("已清除 · 匿名访问")
+
+    def _open_github_token_page(self) -> None:
+        QDesktopServices.openUrl(QUrl(self.GITHUB_TOKEN_URL))
 
     def refresh(self) -> None:
         for name, row in self.toggles.items():

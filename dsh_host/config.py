@@ -229,6 +229,9 @@ DEFAULTS: dict = {
     "dev_mode": False,
     # 启动时静默检查更新（只检查与提示，安装永远需要手动确认）
     "check_update_on_start": True,
+    # 只读 GitHub Token（可选，默认空 = 匿名）。用于 GitHub API 更新检查，
+    # 避免匿名 60 次/小时/IP 的限额；只在 api.github.com 上携带，不写日志。
+    "github_token": "",
     # ---- 任务提示（2026-12-11）----
     #
     # DSH 没有对外任务接口，但一轮结束会作为会话事件落到磁盘，壳只读跟随它

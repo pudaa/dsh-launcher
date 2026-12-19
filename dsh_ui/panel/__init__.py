@@ -169,11 +169,14 @@ def selftest_checks() -> list:
     fake_remote_state = {"host_id": fake_hosts[0].id, "name": fake_hosts[0].name,
                          "stage": "正在建立隧道…", "connected": False, "error": ""}
 
+    fake_token = {"v": ""}
     host = PanelHost(install=None, handle=None, theme=lambda: "dark",
                      usage=fake_usage_scan,
                      remote_hosts=lambda: list(fake_hosts),
                      remote_state=lambda: dict(fake_remote_state),
-                     net=False)
+                     net=False,
+                     github_token=lambda: fake_token["v"],
+                     set_github_token=lambda v: fake_token.__setitem__("v", v))
     panel = ControlPanel(host)
     panel.resize(PANEL_W, PANEL_H)
     panel.show()
@@ -524,6 +527,33 @@ def selftest_checks() -> list:
     check("开发者按钮在模式关闭时不可点",
           gp is not None and hasattr(gp, "btn_dev")
           and not gp.btn_dev.isEnabled() and not gp.btn_log.isEnabled())
+    # --- GitHub 只读令牌（2026-12-19）---
+    token_edit = getattr(gp, "ed_token", None)
+    check("「常规」页提供 GitHub Token 输入且密码遮挡",
+          token_edit is not None
+          and token_edit.echoMode() == token_edit.EchoMode.Password)
+    if gp is not None and token_edit is not None:
+        gp.ed_token.setText("  ghp_selftest_token  ")
+        gp._save_github_token()
+        check("保存 GitHub Token 会去首尾空白并落库",
+              fake_token["v"] == "ghp_selftest_token"
+              and gp.ed_token.text() == "ghp_selftest_token"
+              and ("已保存" in gp.lbl_token_status.text()
+               or "已设置" in gp.lbl_token_status.text()),
+              "store=%r status=%s" % (fake_token["v"], gp.lbl_token_status.text()))
+        gp.ed_token.setText("bad token with space")
+        gp._save_github_token()
+        check("含空白的 GitHub Token 被拒且不覆盖已保存值",
+              fake_token["v"] == "ghp_selftest_token"
+              and "无效" in gp.lbl_token_status.text(),
+              "store=%r status=%s" % (fake_token["v"], gp.lbl_token_status.text()))
+        gp._clear_github_token()
+        check("清除 GitHub Token 后回到匿名访问",
+              fake_token["v"] == "" and gp.ed_token.text() == ""
+              and "匿名" in gp.lbl_token_status.text(),
+              "store=%r status=%s" % (fake_token["v"], gp.lbl_token_status.text()))
+    else:
+        failures.append("GitHub Token 输入缺失")
     # 概览只留状态与主操作：不该再出现更新按钮（那是常规页的事）
     ov = _page_of(panel, OverviewPage)
     check("概览已瘦身（更新按钮不在概览）",

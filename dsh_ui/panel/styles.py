@@ -163,6 +163,7 @@ def build_style(pal: dict) -> str:
         btn_fill=pal["btn_fill"], btn_hover=pal["btn_hover"],
         primary_fill=pal["primary_fill"], primary_hover=pal["primary_hover"],
         primary_text=pal["primary_text"], bg=pal["bg"],
+        accent=pal["accent"], card=pal["card"],
     )
 
 def card_style(pal: dict) -> str:
@@ -292,6 +293,16 @@ QPushButton#primary {
 }
 QPushButton#primary:hover    { background: $primary_hover; }
 QPushButton#primary:disabled { color: $muted; background: $hover; }
+
+/* GitHub 只读令牌输入：放在常规页卡片里，显式给底色/描边，不吃父级透明 */
+QLineEdit#tokenInput {
+    color: $text; background: $card; border: 1px solid $line;
+    border-radius: ${r_ctrl}px; padding: 5px 10px;
+    font-family: $font; font-size: 13px;
+    selection-background-color: $accent; selection-color: #ffffff;
+}
+QLineEdit#tokenInput:focus { border: 1px solid $accent; }
+QLabel#tokenStatus { color: $muted; font-family: $font; font-size: 12px; }
 """)
 
 _CARD_STYLE = Template("""

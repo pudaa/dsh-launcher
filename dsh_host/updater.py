@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
-from . import config, contract
+from . import config, contract, github
 from .compat import compare, parse_version
 
 PKG_NAME = "@deepseek-ai/dsh"
@@ -181,8 +181,10 @@ def _http_json(url: str, timeout: float = 20) -> dict | None:
     """先按正常证书校验取，失败再放宽——与本机 npm 的 TLS 姿态保持一致。"""
     for ctx in (ssl.create_default_context(), ssl._create_unverified_context()):
         try:
-            req = urllib.request.Request(url, headers={"Accept": "application/json",
-                                                       "User-Agent": "dsh-desktop"})
+            req = urllib.request.Request(url, headers=github.auth_headers(url, {
+                "Accept": "application/json",
+                "User-Agent": "dsh-desktop",
+            }))
             with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
                 return json.loads(r.read().decode("utf-8", "ignore"))
         except (urllib.error.URLError, OSError, ValueError):
