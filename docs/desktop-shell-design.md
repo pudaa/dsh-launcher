@@ -1755,12 +1755,23 @@ function downloadUrl(url, filename) {
 |---|---|---|
 | `showSaveFilePicker`（File System Access） | **不用** | 无需处理 |
 | `requestFullscreen` | **不用** | 无需处理（将来要用得接 `fullScreenRequested`，否则同样没反应） |
-| `getUserMedia` / `getDisplayMedia` | **不用** | 无需处理（现在权限处理器会明确拒绝并**写日志**） |
+| `getUserMedia({audio:true})` | 官方语音输入插件（2026-12-19 起） | **已接**：仅对已知同源的我方页面放行 `MediaAudioCapture`；视频、屏幕采集等其它媒体权限继续拒绝并**写日志** |
+| `getUserMedia({video:true})` / `getDisplayMedia` | **不用** | 无需处理（权限处理器会明确拒绝并**写日志**） |
 | `window.print()` | **不用** | 无需处理（将来要用得接 `printRequested`，还要多打一份 QtPrintSupport） |
 | `a[download]` | 会话导出用 | **已接** |
 
 `_on_feature_permission` 现在把每次拒绝都写进 `host.log`（`权限被拒绝：Feature @ origin`）——
 这类"没反应"事后唯一能查的就是日志。
+
+2026-12-19 官方语音输入插件上线后的补充：前端调用 `getUserMedia({audio:true})` 录音，
+请求的是 `MediaAudioCapture`。QtWebEngine 默认拒绝它；被拒绝时 Chromium 给页面的不是
+`NotAllowedError`，而是 `AbortError: Invalid state`（code=20），界面显示
+「语音识别失败：Invalid state」——从文案完全看不出是权限问题（真窗口探针复现）。
+现在 `microphone_origin_allowed` 只对**已确认同源**（scheme + host + port 相同，且基址已知）
+的我方页面放行 `MediaAudioCapture`；`MediaVideoCapture` / `MediaAudioVideoCapture` /
+地理位置 / 通知等不在白名单，继续拒绝并写入 `host.log`。与剪贴板不同，基址未知时
+麦克风**不放行**：剪贴板在启动早期只信任 loopback 是为了不挡住加载页，麦克风没有
+这个早期场景。
 ## 20. Qt 6.11.2 的两个渲染缺陷（2026-10-24）
 
 用户报了两个现象：① 在插件配置弹窗里点开一个下拉框后页面"刷新"，只剩展开的

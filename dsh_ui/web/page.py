@@ -1,4 +1,4 @@
-"""WebEngine 页面子类、弹层补帧守卫、外链与剪贴板策略。"""
+"""WebEngine 页面子类、弹层补帧守卫、外链与剪贴板/麦克风权限策略。"""
 from __future__ import annotations
 from .recorder import *          # noqa: F401,F403
 from .recorder import _as_json   # noqa: F401  (import * 不带下划线名)
@@ -83,6 +83,24 @@ CLIPBOARD_FEATURES = frozenset(
                 for name in ("ClipboardReadWrite", "ClipboardSanitizedWrite"))
     if f is not None)
 
+#: 官方语音输入插件录音用到的媒体权限（只放行音频，不含视频/屏幕采集）。
+MICROPHONE_FEATURES = frozenset(
+    f for f in (getattr(QWebEnginePage.Feature, name, None)
+                for name in ("MediaAudioCapture",))
+    if f is not None)
+
+
+def _same_origin(origin, base) -> bool:
+    """origin 与 base 是否严格同源（scheme + host + port），双方都必须带 host。"""
+    o = origin if isinstance(origin, QUrl) else QUrl(str(origin or ""))
+    b = base if isinstance(base, QUrl) else QUrl(str(base or ""))
+    if not o.isValid() or not o.host() or not b.isValid() or not b.host():
+        return False
+    return (o.scheme().lower() == b.scheme().lower()
+            and o.host().lower() == b.host().lower()
+            and o.port(-1) == b.port(-1))
+
+
 def clipboard_origin_allowed(origin, base) -> bool:
     """剪贴板权限只给我方页面：**严格同源**（scheme + host + port）。
 
@@ -90,27 +108,38 @@ def clipboard_origin_allowed(origin, base) -> bool:
     所以这里逐项比；比字符串更可靠（末尾斜杠、大小写、默认端口都不会误判）。
     基址未知时（服务还没起来）只放行 loopback——那时页面上不可能有别人的内容。
     """
-    o = origin if isinstance(origin, QUrl) else QUrl(str(origin or ""))
-    if not o.isValid() or not o.host():
-        return False
     b = base if isinstance(base, QUrl) else QUrl(str(base or ""))
     if not b.isValid() or b.isEmpty() or not b.host():
-        return o.host().lower() in ("127.0.0.1", "localhost", "::1")
-    if o.scheme().lower() != b.scheme().lower():
+        o = origin if isinstance(origin, QUrl) else QUrl(str(origin or ""))
+        return o.isValid() and o.host().lower() in ("127.0.0.1", "localhost", "::1")
+    return _same_origin(origin, b)
+
+
+def microphone_origin_allowed(origin, base) -> bool:
+    """麦克风权限只给**已知同源**的我方页面（scheme + host + port 逐项相同）。
+
+    2026-12-19 官方语音输入插件上线后，这里必须放行 MediaAudioCapture；否则
+    QtWebEngine 拒绝 getUserMedia，而且 Chromium 给页面的不是 NotAllowedError，
+    是 `AbortError: Invalid state`（code=20），前端只能显示
+    「语音识别失败：Invalid state」——从文案完全看不出是权限问题。
+
+    与剪贴板不同，基址未知时**不放行**：剪贴板在启动早期只信任 loopback 是为了
+    不挡住自己的加载页；麦克风没有早期使用场景，不能借这个口子扩大信任面。
+    """
+    b = base if isinstance(base, QUrl) else QUrl(str(base or ""))
+    if not b.isValid() or b.isEmpty() or not b.host():
         return False
-    if o.host().lower() != b.host().lower():
-        return False
-    return o.port(-1) == b.port(-1)
+    return _same_origin(origin, b)
 
 class ShellPage(QWebEnginePage):
-    """主视图使用的页面：接管外链出口 + 采集控制台消息 + 放行剪贴板权限。
+    """主视图使用的页面：接管外链出口 + 采集控制台消息 + 放行剪贴板/麦克风权限。
 
     只拦 **LinkClicked**。表单提交、重定向、刷新、前进后退一律放行——
     早期若不加判据全拦，会把登录跳转之类一起打掉（那类"功能莫名其妙坏掉"
     极难排查）。
 
-    权限只放行**我方页面**的剪贴板写入（见 `_on_feature_permission`），
-    其它一律拒绝——Qt 默认就拒绝，但那样复制按钮会静默失效。
+    权限只放行**我方页面**的剪贴板写入与麦克风采集（见 `_on_feature_permission`），
+    其它一律拒绝——Qt 默认就拒绝，但那样复制按钮或语音输入会静默失效。
     """
 
     def __init__(self, profile, parent, base_url=None, recorder=None,
@@ -483,7 +512,7 @@ class ShellPage(QWebEnginePage):
     # ---- 页面权限 ----
 
     def _on_feature_permission(self, origin, feature) -> None:
-        """页面申请权限：只给剪贴板，其余明确拒绝。
+        """页面申请权限：只给同源我方页面剪贴板与麦克风，其余明确拒绝。
 
         为什么必须自己处理（2026-10-20 用户报"点复制没反应"）
         --------------------------------------------------
@@ -498,10 +527,22 @@ class ShellPage(QWebEnginePage):
           - 不授权：clicks=1，权限请求 ClipboardReadWrite @ http://127.0.0.1:9/，
             结果 `err:NotAllowedError:Write permission denied`，系统剪贴板不变；
           - 授权后同一次点击：`__r='ok'`，剪贴板立刻变成新内容。
+
+        2026-12-19 官方语音输入插件（MediaAudioCapture）
+        --------------------------------------------------
+        插件用 `navigator.mediaDevices.getUserMedia({audio:true})` 录音。QtWebEngine
+        默认拒绝该权限，且拒绝后 getUserMedia 以
+        `AbortError: Invalid state`（message=Invalid state, code=20）结束，不是
+        NotAllowedError；前端只把它当普通失败，界面显示「语音识别失败：Invalid state」。
+        实测（PySide6 6.11.3，真窗口）：明确 setFeaturePermission 为拒绝后得到
+        同一错误；改按 microphone_origin_allowed 放行后录音请求通过。视频、地理
+        位置、通知等其它权限仍不在白名单里，继续拒绝并留痕。
         """
         try:
-            allow = (feature in CLIPBOARD_FEATURES
-                     and clipboard_origin_allowed(origin, self._base()))
+            allow = ((feature in CLIPBOARD_FEATURES
+                      and clipboard_origin_allowed(origin, self._base()))
+                     or (feature in MICROPHONE_FEATURES
+                         and microphone_origin_allowed(origin, self._base())))
             self.setFeaturePermission(
                 origin, feature,
                 QWebEnginePage.PermissionPolicy.PermissionGrantedByUser

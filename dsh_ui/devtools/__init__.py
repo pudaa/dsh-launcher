@@ -5,7 +5,7 @@
 
 实现分在 `dsh_ui/web/` 与 `dsh_ui/devtools/window.py`：
     web/recorder.py     控制台与网络事件缓冲
-    web/page.py         页面子类、弹层补帧、外链与剪贴板策略
+    web/page.py         页面子类、弹层补帧、外链与剪贴板/麦克风权限策略
     web/downloads.py    下载拦截与落盘
     devtools/window.py  日志台与 DevTools 宿主
 """
@@ -97,7 +97,7 @@ def selftest_checks() -> list:
     check("基址未知时不擅自外跳",
           nav_disposition("http://127.0.0.1:3080/x", "") == "internal")
 
-    # --- 剪贴板权限只给我方页面（2026-10-20「点复制没反应」的闸门）---
+    # --- 页面权限只给我方同源页面（2026-10-20 剪贴板 / 2026-12-19 麦克风）---
     # 不授权时 writeText 会以 NotAllowedError 结束，而 DSH 的复制助手
     # 拿到异常直接 return false（不回退 execCommand），表现就是"点了没反应"。
     clip_cases = [
@@ -119,31 +119,73 @@ def selftest_checks() -> list:
     check("剪贴板权限覆盖 writeText 对应的 Feature",
           QWebEnginePage.Feature.ClipboardReadWrite in CLIPBOARD_FEATURES)
 
+    # 官方语音输入插件的 getUserMedia 走 MediaAudioCapture（2026-12-19）：
+    # 被拒绝时 Chromium 抛的是 AbortError: Invalid state，界面只显示
+    # 「语音识别失败：Invalid state」。放行判据必须比剪贴板更严：基址未知也不给。
+    mic_cases = [
+        ("同源放行", "http://127.0.0.1:3080/", "http://127.0.0.1:3080/?token=t", True),
+        ("换端口不放行", "http://127.0.0.1:3081/", "http://127.0.0.1:3080/", False),
+        ("换协议不放行", "https://127.0.0.1:3080/", "http://127.0.0.1:3080/", False),
+        ("异源不放行", "https://evil.example/", "http://127.0.0.1:3080/", False),
+        ("localhost 与 127.0.0.1 不同源", "http://localhost:3080/",
+         "http://127.0.0.1:3080/", False),
+        ("基址未知不放行", "http://127.0.0.1:3080/", "", False),
+        ("空来源不放行", "", "http://127.0.0.1:3080/", False),
+    ]
+    bad = []
+    for name, origin, b, expect in mic_cases:
+        got = microphone_origin_allowed(origin, b)
+        if got != expect:
+            bad.append("%s→%s(应 %s)" % (name, got, expect))
+    check("麦克风权限只给已知同源页面（基址未知也不放行）", not bad, "、".join(bad))
+    check("麦克风权限覆盖 MediaAudioCapture",
+          QWebEnginePage.Feature.MediaAudioCapture in MICROPHONE_FEATURES)
+    check("麦克风白名单不含视频采集",
+          QWebEnginePage.Feature.MediaVideoCapture not in MICROPHONE_FEATURES
+          and QWebEnginePage.Feature.MediaAudioVideoCapture not in MICROPHONE_FEATURES)
+
     # 真调一遍权限处理器（用桩替掉 QWebEnginePage 的部分，不建 WebEngine）
     captured = []
+    denied_logs = []
 
     class _StubPage:
+        def __init__(self, base_url):
+            self._b = base_url
+
         def _base(self):
-            return base
+            return self._b
 
         def setFeaturePermission(self, origin, feature, policy):  # noqa: N802
             captured.append((origin.toString(), feature, policy))
 
-    stub = _StubPage()
+        def _shell_log(self, msg):
+            denied_logs.append(msg)
+
     grant = QWebEnginePage.PermissionPolicy.PermissionGrantedByUser
     deny = QWebEnginePage.PermissionPolicy.PermissionDeniedByUser
-    ShellPage._on_feature_permission(
-        stub, QUrl("http://127.0.0.1:3080/"),
-        QWebEnginePage.Feature.ClipboardReadWrite)
-    ShellPage._on_feature_permission(
-        stub, QUrl("https://evil.example/"),
-        QWebEnginePage.Feature.ClipboardReadWrite)
-    ShellPage._on_feature_permission(
-        stub, QUrl("http://127.0.0.1:3080/"),
-        QWebEnginePage.Feature.Geolocation)
-    check("权限处理器：同源剪贴板放行，异源与其它权限拒绝",
-          [c[2] for c in captured] == [grant, deny, deny],
-          "、".join(str(c[2]).rsplit(".", 1)[-1] for c in captured))
+    Feature = QWebEnginePage.Feature
+
+    def _perm(base_url, origin, feature):
+        stub = _StubPage(base_url)
+        captured.clear()
+        ShellPage._on_feature_permission(stub, QUrl(origin), feature)
+        return captured[-1][2] if captured else None
+
+    got = [
+        _perm(base, "http://127.0.0.1:3080/", Feature.ClipboardReadWrite),
+        _perm(base, "https://evil.example/", Feature.ClipboardReadWrite),
+        _perm(base, "http://127.0.0.1:3080/", Feature.Geolocation),
+        _perm(base, "http://127.0.0.1:3080/", Feature.MediaAudioCapture),
+        _perm(base, "http://127.0.0.1:3081/", Feature.MediaAudioCapture),
+        _perm("", "http://127.0.0.1:3080/", Feature.MediaAudioCapture),
+        _perm(base, "http://127.0.0.1:3080/", Feature.MediaVideoCapture),
+    ]
+    check("权限处理器：同源剪贴板与麦克风放行；异源、未知基址、端口不同与其它权限拒绝",
+          got == [grant, deny, deny, grant, deny, deny, deny],
+          "、".join(str(p).rsplit(".", 1)[-1] for p in got))
+    check("权限被拒时留痕，授权麦克风不写拒绝日志",
+          len(denied_logs) == 5 and all("权限被拒绝" in m for m in denied_logs),
+          "拒绝日志 %d 条" % len(denied_logs))
 
     # 令牌打码：日志里不能出现明文 token
     r = redact(base)
