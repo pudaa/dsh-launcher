@@ -428,6 +428,10 @@ def selftest_checks() -> list:
         check('垫片补齐 Map/WeakMap 的 upsert 方法',
               'getOrInsertComputed' in script.sourceCode()
               and 'getOrInsert' in script.sourceCode())
+        # 2026-12-21：pdf.js 6 还依赖 Math.sumPrecise 构造 TrueType 字体表，
+        # 缺了它中文预览会回退字体、半对半乱。见 dsh_ui/web/compat.py 模块说明。
+        check('垫片补齐 Math.sumPrecise（pdf.js 字体表构建）',
+              'sumPrecise' in script.sourceCode())
     # 垫片写得再好，没挂到 profile 上也是零：直接看 `_ensure_webview` 的语法树。
     view_path = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),

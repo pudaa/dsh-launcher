@@ -5,10 +5,18 @@ QtWebEngine 自带的 Chromium（6.11.3 = Chromium 140），版本跟着 PySide6
 不跟系统浏览器走。于是同一个页面上：系统浏览器正常，鲸坞里直接报
 `TypeError: ... is not a function`。
 
-具体案例（2026-11-29）：DSH 0.2.2-rc.5 的文档预览用 pdfjs-dist 6.3.289，
-其 `WorkerTransport` 用 `Map.prototype.getOrInsertComputed` 缓存方法 Promise；
-Chromium 140 没有这个方法，打开 PDF/Word 预览就显示
+具体案例一（2026-11-29）：DSH 的文档预览用 pdfjs-dist 6.3.289（0.3.0-rc.2/rc.4
+仍同版），其 `WorkerTransport` 用 `Map.prototype.getOrInsertComputed` 缓存方法
+Promise；Chromium 140 没有这个方法，打开 PDF/Word 预览就显示
 "无法显示 PDF：this[#methodPromises].getOrInsertComputed is not a function"。
+
+具体案例二（2026-12-21）：同一个 pdf.js 还依赖 `Math.sumPrecise` 构造 TrueType
+字体表、累加字形尺寸。Chromium 140 也没有；只补 Map 时页面虽能画完，但字体装配
+反复抛 `TypeError: Math.sumPrecise is not a function` 后回退字体，表现为中文半对
+半乱、笔画发虚，不如系统浏览器清晰。注意：2026-12-07 曾误判"补上 Math.sumPrecise
+后 page.render 永不 resolve"——真实原因是离屏/隐藏探针里 requestAnimationFrame
+不触发，渲染任务停在 `_scheduleNext`；真实可见窗口里补上后渲染正常完成、字体警告
+全部消失（详见 .workbuddy/memory/2026-12-21.md）。两项都只在缺失时补齐。
 
 为什么在壳里补、而不是等 DSH 或升级 Qt：
 1. DSH 是 developer preview，前端随时可能再加新方法——壳必须有兜底，否则
@@ -74,6 +82,44 @@ SHIM_JS = r"""
     define(scope.Map && scope.Map.prototype, 'getOrInsertComputed', getOrInsertComputed);
     define(scope.WeakMap && scope.WeakMap.prototype, 'getOrInsert', getOrInsert);
     define(scope.WeakMap && scope.WeakMap.prototype, 'getOrInsertComputed', getOrInsertComputed);
+
+    // TC39 Math.sumPrecise：对可迭代的数字求和，尽量减小累加舍入误差。
+    // pdf.js 6 用它累加 TrueType 字体表/字形尺寸（GlyfTable、Glyph、XFA 列宽等）；
+    // 缺失时工厂里抛 TypeError，字体装配失败回退字体，中文就会半对半乱。
+    // 用 Neumaier 补偿求和（Kahan 的改进版），对字形尺寸这类整数/小数增量足够稳。
+    function sumPrecise(values) {
+      if (values === null || values === undefined) {
+        throw new TypeError('Math.sumPrecise requires an iterable');
+      }
+      if (typeof values[Symbol.iterator] !== 'function') {
+        throw new TypeError('Math.sumPrecise requires an iterable');
+      }
+      var sum = 0;
+      var compensation = 0;
+      var sawNaN = false;
+      var sawPositiveInfinity = false;
+      var sawNegativeInfinity = false;
+      for (var value of values) {
+        if (typeof value !== 'number') {
+          throw new TypeError('Math.sumPrecise requires numeric elements');
+        }
+        if (value !== value) { sawNaN = true; continue; }
+        if (value === Infinity) { sawPositiveInfinity = true; continue; }
+        if (value === -Infinity) { sawNegativeInfinity = true; continue; }
+        var next = sum + value;
+        if (Math.abs(sum) >= Math.abs(value)) {
+          compensation += (sum - next) + value;
+        } else {
+          compensation += (value - next) + sum;
+        }
+        sum = next;
+      }
+      if (sawNaN || (sawPositiveInfinity && sawNegativeInfinity)) return NaN;
+      if (sawPositiveInfinity) return Infinity;
+      if (sawNegativeInfinity) return -Infinity;
+      return sum + compensation;
+    }
+    define(scope.Math, 'sumPrecise', sumPrecise);
   }
 
   if (!g.__dshChromiumCompat) {

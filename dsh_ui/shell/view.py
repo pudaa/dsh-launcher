@@ -137,11 +137,12 @@ class ViewMixin:
             self.profile = QWebEngineProfile("dsh-profile", self)
             self.profile.setPersistentStoragePath(profile_root)
             self.profile.setCachePath(cache_dir)
-            # 引擎兼容垫片（2026-11-29）：DSH 0.2.2-rc.5 的 PDF/Word 预览用
-            # pdfjs-dist 6，靠 `Map.prototype.getOrInsertComputed` 缓存方法 Promise；
-            # 内嵌 Chromium 140 没有这个方法，于是浏览器里正常、鲸坞里报
-            # "无法显示 PDF：this[#methodPromises].getOrInsertComputed is not a function"。
-            # 垫片挂在 profile 上（含子框架与 Worker），DSH 升级后依然有效；
+            # 引擎兼容垫片（2026-11-29 / 2026-12-21）：DSH 的 PDF/Word 预览用
+            # pdfjs-dist 6（0.3.0-rc.2/rc.4 仍是 6.3.289），靠 `Map.prototype.
+            # getOrInsertComputed` 缓存方法 Promise、用 `Math.sumPrecise` 累加 TrueType
+            # 字体表/字形尺寸；内嵌 Chromium 140 两样都没有。前者缺了报"无法显示 PDF：
+            # ... is not a function"；后者缺了字体装配回退，中文半对半乱、笔画发虚。
+            # 垫片挂在 profile 上（含子框架与 Blob Worker），DSH 升级后依然有效；
             # 为什么补在壳里而不是升级 Qt，见 dsh_ui/web/compat.py 的模块说明。
             if dsh_web_compat.install(self.profile):
                 host_log("引擎兼容垫片：已注入 WebEngine（Qt %s）" % qVersion())
