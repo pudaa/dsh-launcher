@@ -943,9 +943,18 @@ RUNTIME_PREFIX = "DSH-Web-runtime"
 def current_runtime_dir() -> str:
     """当前 onefile 的解包目录；源码运行或认不出来时返回空串。
 
-    Nuitka onefile 下 `__file__` 指向解包目录里的模块文件，所以 `dirname`
-    就是解包根——这是**唯一**能知道"自己在哪个解包目录"的办法
-    （tempdir spec 是构建期展开的，运行时拿不到）。
+    Nuitka onefile 下 `__file__` 是解包目录里的模块路径，而我们的模块都在
+    `dsh_host/`、`dsh_ui/` 这些**子包**里，例如
+    `<解包根>\\dsh_host\\selfupdate.py`。所以解包根**不是** `dirname(__file__)`，
+    而是它的祖先目录——要沿着路径往上找，找到目录名以 RUNTIME_PREFIX 开头的
+    那一级才算数。
+
+    为什么必须写对（2027-01-01 修）：旧实现只取 `dirname(__file__)`，得到
+    `<解包根>\\dsh_host`，basename 是 `dsh_host`，永远对不上前缀，于是这里
+    永远返回空串 → `cleanup_stale_runtimes()` 直接返回 → 清理一次都没执行过，
+    本机每个版本的解包目录（各几百 MB）全攒了下来，变成十几 GB 的残留。
+    同一份代码里 `dsh_ui/prelude.py` 的 `_asset_dir()` 早就写了“取包的上一级，
+    才是解包根”，当时漏改了这一处。
 
     **认不出来就返回空串，绝不返回一个猜的路径** —— 这个值会被用作"哪些目录
     可以删"的判据，猜错就会删掉不该删的东西。
@@ -953,10 +962,16 @@ def current_runtime_dir() -> str:
     if not running_as_exe():
         return ""
     try:
-        d = os.path.dirname(os.path.abspath(__file__))
+        p = os.path.dirname(os.path.abspath(__file__))
     except Exception:                                            # noqa: BLE001
         return ""
-    return d if os.path.basename(d).startswith(RUNTIME_PREFIX) else ""
+    while True:
+        parent = os.path.dirname(p)
+        if not parent or parent == p:          # 走到盘符根都没对上，不猜
+            return ""
+        if os.path.basename(p).startswith(RUNTIME_PREFIX):
+            return p
+        p = parent
 
 
 def cleanup_stale_runtimes() -> list[str]:

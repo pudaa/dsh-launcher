@@ -442,6 +442,11 @@ def main() -> int:
     channel_logic_checks()
 
     print(LINE)
+    print("[3a] DSH 输入性能本地补丁（版本锁定 + 哈希守卫 + 回滚）")
+    from dsh_host import input_patch as _input_patch
+    failures.extend(_input_patch.selftest_checks())
+
+    print(LINE)
     print("[3b] 安装缓存与版本复验快路径")
     install_cache_checks()
 
@@ -839,6 +844,11 @@ def main_lite() -> int:
     channel_logic_checks()
 
     print(LINE)
+    print("[L1b] DSH 输入性能本地补丁（版本锁定 + 哈希守卫 + 回滚）")
+    from dsh_host import input_patch as _input_patch
+    failures.extend(_input_patch.selftest_checks())
+
+    print(LINE)
     print("[L0] 安装缓存（启动路径靠它跳过 400ms 的版本复验）")
     install_cache_checks()
 
@@ -852,6 +862,46 @@ def main_lite() -> int:
     check("私有 npm prefix 在数据根下",
           os.path.normcase(config.node_global_dir()).startswith(
               os.path.normcase(config.data_root())), config.node_global_dir())
+
+    print(LINE)
+    print("[Host] onefile 解包目录定位与清理（2027-01-01：从子包目录向上找）")
+    # 旧实现把 dirname(__file__) 当解包根，可打包后模块在 dsh_host/ 子包里，
+    # 拿到的 basename 是 dsh_host，永远对不上前缀 → 清理从未执行，每个版本
+    # 的解包目录（各几百 MB）都攒了下来。这里用假路径钉住新行为。
+    from dsh_host import selfupdate as _su
+    _saved_file = _su.__file__
+    _saved_exe = _su.running_as_exe
+    with tempfile.TemporaryDirectory() as tmp_runtime:
+        try:
+            cur = os.path.join(tmp_runtime, "DSH-Web-runtime-v9.9.9")
+            os.makedirs(os.path.join(cur, "dsh_host"))
+            _su.running_as_exe = lambda: True
+            _su.__file__ = os.path.join(cur, "dsh_host", "selfupdate.py")
+            check("打包后 __file__ 在子包目录也能认出解包根",
+                  os.path.normcase(_su.current_runtime_dir())
+                  == os.path.normcase(cur),
+                  _su.current_runtime_dir())
+
+            old = os.path.join(tmp_runtime, "DSH-Web-runtime-v1.0.0")
+            os.makedirs(old)
+            with open(os.path.join(old, "x.bin"), "wb") as f:
+                f.write(b"x" * 16)
+            keep = os.path.join(tmp_runtime, "DSH-Web")
+            os.makedirs(keep)
+
+            _su.__file__ = os.path.join(tmp_runtime, "unrelated", "dsh_host",
+                                        "selfupdate.py")
+            check("路径里没有解包目录标记时返回空串（不猜）",
+                  _su.current_runtime_dir() == "", _su.current_runtime_dir())
+
+            _su.__file__ = os.path.join(cur, "dsh_host", "selfupdate.py")
+            gone = _su.cleanup_stale_runtimes()
+            check("只删别的 runtime 目录，保留当前与无关目录",
+                  gone == [old] and os.path.isdir(cur) and os.path.isdir(keep),
+                  "%r" % (gone,))
+        finally:
+            _su.__file__ = _saved_file
+            _su.running_as_exe = _saved_exe
 
     print(LINE)
     print("[Host] 桌面壳版本号")

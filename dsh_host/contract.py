@@ -797,6 +797,18 @@ def launch(install: DshInstall, port: int, log_path: str, cwd: str | None = None
     home = resolve_home()
     clear_stale_locks(home, profile)
 
+    # 输入性能本地补丁（版本锁定、可回滚）：只改安装目录里的公开 npm 产物，
+    # 不碰 DSH_HOME/用户数据；失败只记日志并继续启动，绝不阻塞主链路。
+    try:
+        from . import input_patch
+        report = input_patch.apply_launcher_patches(install.pkg_root, install.version)
+        for name in report.applied:
+            host_log("DSH 输入性能补丁已应用：%s" % name)
+        for failure in report.failed:
+            host_log("DSH 输入性能补丁跳过：%s" % failure)
+    except Exception as exc:  # noqa: BLE001 - 补丁永远不能影响启动
+        host_log("DSH 输入性能补丁异常（忽略并继续启动）：%s" % exc)
+
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     args = [install.node, install.bin_js]
     args += list(profile.get("cli", {}).get("web", ["web"]))

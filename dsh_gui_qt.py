@@ -18,6 +18,7 @@
 import json
 import os
 import sys
+import threading
 import time
 
 # 输出强制 UTF-8。默认 stdout 编码跟随系统区域设置——在 cp1252 的机器上
@@ -688,7 +689,19 @@ def main() -> int:
             host_log("清理旧版解包目录失败（不影响使用）：%s: %s"
                      % (type(e).__name__, e))
 
-    QTimer.singleShot(2500, _cleanup_old_runtimes)
+    def _start_runtime_cleanup():
+        # 放后台线程：清理第一次真正生效时（2027-01-01 修掉路径判据之前
+        # 一台机器可能攒了几十份、上 GB 的旧解包目录）在主线程 rmtree 会把
+        # 界面冻住几十秒。daemon 线程直接随进程退出丢弃——删到一半的目录
+        # 下次启动接着删，没有副作用。
+        try:
+            threading.Thread(target=_cleanup_old_runtimes,
+                             name="dsh-runtime-cleanup", daemon=True).start()
+        except Exception as e:                                   # noqa: BLE001
+            host_log("启动解包目录清理线程失败（不影响使用）：%s: %s"
+                     % (type(e).__name__, e))
+
+    QTimer.singleShot(2500, _start_runtime_cleanup)
 
     server = QLocalServer()
     server.listen(SINGLETON_ID)

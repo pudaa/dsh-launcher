@@ -45,6 +45,7 @@ DSH 官方只提供 CLI。要使用 Web UI，需要自行在终端执行 `dsh we
 | 鲸坞更新 | 从 GitHub Release 拉取新版本，自动替换并重启 |
 | GitHub 令牌 | 「常规」页可填只读 GitHub Token，提高更新检查的 GitHub API 配额；留空则匿名访问 |
 | 应用内反馈 | 操作结果均呈现在窗口内，不依赖系统通知 |
+| 输入性能补丁 | 启动前对 0.3.0-rc.5 做版本锁定、哈希校验的最小本地补丁：修复 `</` 误触发斜杠菜单、`@` 逐键防抖/会话缓存与补全菜单强制布局，详见 [`docs/input-perf-patch.md`](docs/input-perf-patch.md) |
 
 ### 托盘菜单
 
@@ -210,7 +211,7 @@ GitHub Actions 会运行自测、构建 exe、创建 Release。工作流校验 t
 └───────────────────────────────────────────────┘
 ```
 
-**为何这样分层。** DSH 处于 developer preview，官方明确会有破坏性更新。任何依赖某个内部细节不变的写法都会在下次更新时失效。因此对 DSH 的全部假设收敛在 L0 一个文件里，并带有探测顺序与降级路径。
+**为何这样分层。** DSH 处于 developer preview，官方明确会有破坏性更新。任何依赖某个内部细节不变的写法都会在下次更新时失效。因此除版本锁定、哈希校验、失败自动跳过的输入性能补丁模块 `dsh_host/input_patch.py` 外，对 DSH 的假设收敛在 L0 一个文件里，并带有探测顺序与降级路径。
 
 界面的美术规范另见 [`docs/ui-guidelines.md`](docs/ui-guidelines.md)：颜色、字体、圆角、间距、动效的官方令牌，以及 Web 规则到 Qt 样式表的对照表。
 
@@ -221,6 +222,7 @@ GitHub Actions 会运行自测、构建 exe、创建 Release。工作流校验 t
 | `dsh_host/config.py` | **所有路径的唯一权威定义处**。其余模块 import，禁止自行拼接 `LOCALAPPDATA` |
 | `dsh_host/version.py` | **版本号与产品名的唯一定义处** |
 | `dsh_host/contract.py` | L0 契约层。安装探测、服务启动、就绪等待、URL 解析、环境自检、数据指纹 |
+| `dsh_host/input_patch.py` | 版本锁定的 DSH 输入性能本地补丁。仅 0.3.0-rc.5，哈希守卫 + 原子写入 + 幂等回滚，不碰 DSH_HOME |
 | `dsh_host/compat.py` | L1 版本适配表。按 `major.minor.patch` 代数比较（DSH 所有 release 都是预发布，严格 semver 序会匹配不到） |
 | `dsh_host/updater.py` | L2 DSH 更新事务。停服 → 取指纹 → 安装 → 校验 → 比对指纹 → 重启，失败自动回滚 |
 | `dsh_host/selfupdate.py` | L2 鲸坞自更新。从 GitHub Release 下载、校验、生成替换脚本 |
